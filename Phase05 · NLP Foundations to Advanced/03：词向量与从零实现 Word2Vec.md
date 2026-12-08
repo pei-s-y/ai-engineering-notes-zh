@@ -3,6 +3,7 @@
 > 本篇按原课结构整理为中文自学笔记。必要代码直接嵌入正文；不创建脚本附件。标为“原课参考”的数值不是本机实测。
 > 2026-11-04 增补「零、初学者先读」、概念讲解与延伸阅读；当日与原课网页版核对，Build It 代码与五步结构一致。
 > 2026-11-05 补充：0.1 增“词向量本体”（W的一行、与TF-IDF三区别、重训换数字而相对位置不变）；0.2 增Word2Vec名字来历；0.3 重写为“造卡片→学一下→看终态”三步式，补打分/sigmoid/初始化三前提、逐次手算更新与力气直觉；2.2 增W'=W_prime记法、逐站拆图与查表手算、两表角色分工与自匹配退化、脚手架类比、与0.3符号对照；2.3 增softmax手算与单选/是非题对照、负样本防坍塌、log与近似边界、“使用履历压缩记忆”的几何解读；2.4 增反义词句式模板、bank混合点与能/不能收拢表；2.5 增全课概念闭环检查表。
+> 2026-12-08 更新：0.2 术语表增「词嵌入（word embedding）＝词向量（word vector）的孪生名」条目——嵌入指机制与那张 V×d 的表、向量指查出来的一行；Phase05 沿 Word2Vec 传统叫「词向量」，Phase07/10 沿 Transformer 传统叫「词嵌入」（严格说是 token 嵌入，嵌的是词片不一定是整词）。同日起全笔记约定：专业名词首次出现时括注英文原文。
 
 来源：[课程](https://aiengineeringfromscratch.com/lesson?path=phases/05-nlp-foundations-to-advanced/03-word-embeddings-word2vec) · [原课文档](https://github.com/rohitg00/ai-engineering-from-scratch/blob/main/phases/05-nlp-foundations-to-advanced/03-word-embeddings-word2vec/docs/en.md)。原题：Word Embeddings — Word2Vec from Scratch。
 
@@ -30,6 +31,7 @@
 
 - Word2Vec=“Word to Vector（词→向量）”的谐音简写，2=to（同B2B、P2P的缩写习惯），Google的Mikolov团队2013年发布该工具时起的名字。日常说它指一整包东西：Skip-gram/CBOW两种模型＋负采样等训练技巧＋一张“一行一词”的W表
 - embedding（词向量）=一个词对应的一组可训练数字，比如16个
+- 词嵌入（word embedding）＝词向量的孪生名（2026-12-08 补）：嵌入指整套机制——那张 V×d 的表，Transformer 里是模型第一层、与注意力一起端到端训练，Phase07/10 的笔记习惯这么叫（严格说是 token 嵌入，因为嵌的是 BPE 词片不一定是整词）；向量指查出来的那一行（本课说「词向量」都指行）。表 vs 行，两个名字一个东西
 - Skip-gram=给中心词，猜周围词（cat → the, sat, on）
 - CBOW=给周围词，猜中心词（the, sat, on → cat）
 - 窗口 window=向左向右各看几个词；window=2就是最多各看2个
