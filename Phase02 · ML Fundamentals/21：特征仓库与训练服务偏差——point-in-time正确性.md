@@ -2,7 +2,7 @@
 
 > 本篇按原课结构整理为中文自学笔记。必要代码直接嵌入正文；不创建脚本附件。标为“原课参考”的数值不是本机实测。
 
-来源：[课程](https://aiengineeringfromscratch.com/lesson?path=phases/02-ml-fundamentals/21-feature-stores-and-training-serving-skew) · [原课文档](https://github.com/rohitg00/ai-engineering-from-scratch/blob/main/phases/02-ml-fundamentals/21-feature-stores-and-training-serving-skew/docs/en.md)。原题：Feature Stores and Training-Serving Skew。
+来源：[课程](https://aiengineeringfromscratch.com/lesson?path=phases/02-ml-fundamentals/21-feature-stores-and-training-serving-skew) · [原课文档](https://github.com/rohitg00/ai-engineering-from-scratch/blob/main/phases/02-ml-fundamentals/21-feature-stores-and-training-serving-skew/docs/en.md)。原题：Feature Stores and Training-Serving Skew。原文一句话导语："一个特征只有一个定义，却有两个读者：训练按每个标签时刻读它的历史，服务读它的最新值；两个读者不一致时，模型就会看到训练时从未见过的输入。"原文元信息：类型 Build；语言 Python、TypeScript；前置第二阶段第 08 课（特征工程）、第 13 课（ML 流水线）、第 15 课（时间序列）与第 19 课（ML 系统设计）；时长约 100 分钟。
 
 ## 零、初学者先读：同一个特征，为什么训练和线上会算出两个不一样的值
 
@@ -451,7 +451,7 @@ online = store.get_online_features(
 
 ## 八、Ship It：本课可复用的中文检查模板
 
-下面是原课 Ship It（特征管道审计技能）的中文学习版，直接保存在本篇，不另建输出文件。
+原课 Ship It：产出 `outputs/skill-feature-skew-audit.md`（审计特征管道的技能：查时间旅行与训练-服务偏斜——连接方式、定义、默认值、各路径新鲜度、偏斜检查所需的日志）。下面是原课 Ship It（特征管道审计技能）的中文学习版，直接保存在本篇，不另建输出文件。
 
 ~~~markdown
 特征管道审计：先画 join 的数据流，标出每个特征行的“事件时间”与“创建时间”；对每个标签验证只配到“标签时刻或更早”的最新行（point-in-time），抽查三个样本手算核对；确认 TTL 的基准是标签时间戳、过期值走哪条默认值，且默认值在训练与服务同源；列出每条特征路径——是注册表一份定义、还是服务里另写了一份（两条代码路径）；说明离线值与在线值的年龄差是多少（过期度）；检查回填是否只读“事件时间 ≤ 目标日期”的数据、是否查创建时间；确认线上请求记录了服务时刻的特征值、偏差检测的三组对照各定位什么；最后报告每个特征的差异率与均值差，以及“PIT 训练 vs 朴素训练”在保留集上的对照。所有未实际运行的数值标为参考。
@@ -467,7 +467,20 @@ online = store.get_online_features(
 
 ## 十、术语与完成标准
 
-特征仓库：一套定义喂训练与线上；离线存储：带事件时间戳的全历史；在线存储：每实体最新一行、毫秒级读；实体：特征描述的键；事件/创建时间戳：值变真的时刻 vs 系统写入的时刻；point-in-time join：标签配“不晚于标签时刻的最近行”；TTL：超龄即缺失；物化：离线最新值拷进在线库；回填：在过去的日期重算定义；训练服务偏差：两条路径算出不同的值。
+原课 Key Terms 表（12 个术语）的完整中译：
+
+| 术语 | 人们怎么说 | 实际含义 |
+|---|---|---|
+| 特征仓库（feature store） | "特征数据库" | 用一套定义计算特征、同时喂训练与服务的系统 |
+| 离线存储（offline store） | "训练数据" | 带事件时间戳的完整特征历史，供训练任务与回填读取 |
+| 在线存储（online store） | "特征缓存" | 每实体最新值，服务路径毫秒级读取 |
+| 实体（entity） | "那个 ID" | 特征所描述的键，如用户、卡 |
+| 事件时间戳（event timestamp） | "什么时候发生的" | 特征值变为真的时刻 |
+| point-in-time join | "as-of 连接" | 每个标签配上标签时刻或之前最新的特征行的连接 |
+| TTL | "过期时间" | 特征值超过多大年龄后读取方视为缺失 |
+| 物化（materialization） | "同步到线上" | 把最新特征值从离线存储拷贝到在线存储的任务 |
+| 回填（backfill） | "补算历史" | 在过去日期上运行特征定义、生成它的历史 |
+| 训练-服务偏斜（training-serving skew） | "离线明明好的" | 训练与服务两边的特征或行为不一致 |
 
 完成检查：
 
@@ -506,3 +519,4 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~
+

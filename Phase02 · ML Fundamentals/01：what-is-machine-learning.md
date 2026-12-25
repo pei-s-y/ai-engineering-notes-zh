@@ -6,6 +6,8 @@
 
 课程页面：[What Is Machine Learning](https://aiengineeringfromscratch.com/lesson?path=phases%2F02-ml-fundamentals%2F01-what-is-machine-learning)。课程目录（相对于仓库根目录）：`phases/02-ml-fundamentals/01-what-is-machine-learning`。
 
+原文一句话导语："机器学习是让计算机自己从数据里找规律，而不是靠人手写规则。"原文元信息：类型 Learn；语言 Python；前置第一阶段（数学基础）；时长约 45 分钟。
+
 **1．机器学习到底在做什么**
 
 机器学习通过数据确定模型的参数，让模型能够对新数据进行预测，或从数据中提取有用的结构。
@@ -402,3 +404,30 @@ python phases/02-ml-fundamentals/01-what-is-machine-learning/code/ml_intro.py
 - **练习 3**：面对训练准确率 99%、测试准确率 60%，先排查数据与实现，再给出三种处理过拟合的方案，并说明各自希望解决什么问题。
 
 这一课掌握的证据，是能讲清上面的问题，读懂 `fit/predict/score`，并解释实际实验输出。读完正文和运行成功只是学习过程中的两个环节。
+
+**14．原课 Ship It 产出、Key Terms 术语表与 Further Reading（补充）**
+
+原课 Ship It 产出 `outputs/prompt-ml-problem-framer.md`——一个把模糊业务问题转成具体 ML 任务的提示词。给它一段问题描述（"我们想降低流失率"或"预测下季度需求"），它识别学习类型、定义预测目标、列出候选特征、选成功指标、建基线，并标出数据泄漏、类别不平衡这类坑。原文建议在任何 ML 项目开始时先用它，避免做错东西。
+
+原课 Key Terms 表（12 个术语）的完整中译：
+
+| 术语 | 人们怎么说 | 实际含义 |
+|---|---|---|
+| 模型（model） | "那个 AI" | 带可学习参数、把输入映射到输出的数学函数 |
+| 训练（training） | "教 AI" | 运行优化算法调整模型参数，让预测贴合已知输出 |
+| 特征（feature） | "一列输入" | 数据的一个可度量属性，模型用它做预测 |
+| 标签（label） | "答案" | 训练样本的已知输出，用来计算误差信号 |
+| 超参数（hyperparameter） | "一个可调的设置" | 训练前设定、控制学习过程的参数（学习率、层数） |
+| 损失函数（loss function） | "模型错得多离谱" | 度量预测与实际输出差距的函数，训练要最小化它 |
+| 过拟合（overfitting） | "把测试集背下来了" | 模型学到的是训练集特有的噪声而非一般规律，新数据上失效 |
+| 欠拟合（underfitting） | "啥也没学会" | 模型太简单，抓不住数据里的真实规律 |
+| 泛化（generalization） | "新数据上也行" | 模型在没训练过的数据上仍做出准确预测的能力 |
+| 交叉验证（cross-validation） | "换不同块来测" | 反复把数据切成训练/验证折并平均结果，给出更稳的性能估计 |
+| 正则化（regularization） | "把权重压小" | 在损失函数里加惩罚项，抑制过复杂的模型 |
+| 数据漂移（data drift） | "世界变了" | 输入数据的统计分布随时间变化，模型性能随之退化 |
+
+原文 Further Reading 部分的中译：
+
+- [An Introduction to Statistical Learning](https://www.statlearning.com/)——免费教材，覆盖全部经典 ML 方法，配实际例子。
+- [Google's Machine Learning Crash Course](https://developers.google.com/machine-learning/crash-course)——简明的可视化 ML 概念入门。
+- [Scikit-learn User Guide](https://scikit-learn.org/stable/user_guide.html)——用 Python 实现 ML 的实用参考。
