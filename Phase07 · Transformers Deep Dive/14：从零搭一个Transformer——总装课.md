@@ -2,7 +2,7 @@
 
 > 本篇按原课结构整理为中文自学笔记。必要代码直接嵌入正文；不创建脚本附件。标为“原课参考”的数值不是本机实测。
 
-来源：[课程](https://aiengineeringfromscratch.com/lesson?path=phases/07-transformers-deep-dive/14-build-a-transformer-capstone) · [原课文档](https://github.com/rohitg00/ai-engineering-from-scratch/blob/main/phases/07-transformers-deep-dive/14-build-a-transformer-capstone/docs/en.md)。原题：Build a Transformer from Scratch — The Capstone。
+来源：[课程](https://aiengineeringfromscratch.com/lesson?path=phases/07-transformers-deep-dive/14-build-a-transformer-capstone) · [原课文档](https://github.com/rohitg00/ai-engineering-from-scratch/blob/main/phases/07-transformers-deep-dive/14-build-a-transformer-capstone/docs/en.md)。原题：Build a Transformer from Scratch — The Capstone。原文一句话导语：“十三课。一个模型。不走捷径。”原文元信息：类型 Build；语言 Python（经核对仓库 `code/` 目录下为单文件 `main.py`）；前置第七阶段第 01 至 13 课（不要跳过）；时长约 120 分钟。
 
 ## 零、初学者先读：把 13 课的零件装成一台能写“莎士比亚”的机器
 
@@ -92,6 +92,16 @@
 
 ## 一、这一课解决什么问题？
 
+原文 The Problem 一节逐句翻译：
+
+你已经读完了每一篇论文。你已经实现了注意力（attention）、多头切分（multi-head splits）、位置编码（positional encodings）、编码器与解码器块（encoder and decoder blocks）、BERT 与 GPT 损失函数（losses）、混合专家（MoE）、KV 缓存（KV cache）。现在，让它们在一个真实任务上协同工作起来。
+
+本课总装项目（capstone）：在一个字符级语言建模（character-level language modeling）任务上，端到端训练一个小型解码器 Transformer（decoder-only transformer）。它阅读莎士比亚。它生成新的莎士比亚。它小到足以在笔记本电脑上 10 分钟内训完；它又正确到足以让你换上更大的数据集、训得更久，就能得到一台真正的语言模型（LM）。
+
+这就是本课程的“nanoGPT”。它并非原创——Karpathy 2023 年的 nanoGPT 教程是每个学生至少都会亲手写一遍的参考实现。我们沿用它的整体形状，并围绕本课程已经讲过的内容对它进行重新整备。
+
+（补充，既有概括保留）
+
 你读完了所有论文，实现了注意力、多头切分、位置编码、编码器解码器块、BERT 和 GPT 的损失、MoE、KV 缓存。现在让它们在一台真实机器上协同工作，完成一个真实任务。总装项目：在字符级语言建模任务上端到端训练一个小型解码器 Transformer——读莎士比亚，生成“新的莎士比亚”。它小到笔记本上 10 分钟内训得完，又正确到“换上更大的数据集、训得更久，就得到一台真正的语言模型”。
 
 这就是本课程的"nanoGPT"。原课坦诚它不是原创——Karpathy 的 2023 nanoGPT 教程是每个学生至少要写一遍的参考实现——本课沿用其形状、按本课程已覆盖的内容重新组织。
@@ -102,9 +112,15 @@
 
 目标指标（原课参考，Mac M2 上 4 层/4 头/d_model=128、2000 步）：训练损失约 6 分钟从 4.2（随机）收敛到 1.5；采样输出“像莎士比亚”：古体词、换行、人名（如 "ROMEO:"）开始出现；验证损失（文本末尾留出的 10%）紧跟训练损失，该尺寸/预算下无过拟合。
 
+原文无 Learning Objectives 一节。
+
 ## 二、核心概念与推导
 
 ### 2.1 整机架构图（原课转录）
+
+原文此处配有架构方框图插图 `../assets/capstone.svg`（Transformer-from-scratch block diagram），演示从零搭建的解码器 Transformer 整体块结构。
+
+原文导语：带标注的整机架构如下：
 
 ```
 input tokens (B, N)
@@ -137,7 +153,40 @@ shift-by-one cross-entropy            ◀── Lesson 07
 
 逐行导读（补充）：(B, N) 是批次×序列长度的整数下标；嵌入层把每个下标变成 d 维向量并加上位置向量；block × L 重复 L 次，每次内部两个子层（注意力、FFN）各自 pre-norm 并走残差；出口先整体归一化再用绑定的 lm_head 投到词表维度 (B, N, V)；损失把每个位置的 logits 与“右移一位”的目标对齐。图里每一行右侧的课号就是零件的出处——总装课没有新零件，只有装配。
 
-### 2.2 为什么是这套零件
+### 2.2 我们交付什么（What we ship）
+
+原文导语与逐条翻译：
+
+- `GPTConfig`——把全部超参数集中到一处进行配置。
+- `MultiHeadAttention`——因果（causal）、批处理（batched），带可选的 Flash 风格通路（PyTorch 的 `scaled_dot_product_attention`）。
+- `SwiGLUFFN`——现代前馈网络（FFN）。
+- `Block`——前置归一化（pre-norm）、带残差包裹的注意力层 ＋ FFN。
+- `GPT`——嵌入层、堆叠的 Block、语言模型输出头（LM head）、`generate()` 生成方法。
+- 训练循环——配合 AdamW、余弦学习率调度（cosine LR）与梯度裁剪（gradient clipping）。
+- 面向莎士比亚文本的字符级分词器（char-level tokenizer）。
+
+### 2.3 我们不交付什么（What we don't ship）
+
+原文逐条翻译：
+
+- RoPE（旋转位置编码）——已在第 04 课作概念实现。这里为了简洁，改用可学习的位置嵌入（learned positional embeddings）。课后练习会让你动手换成 RoPE。
+- 生成阶段的 KV 缓存（KV cache）——生成时每一步都对完整前缀重新计算注意力。更慢，但更简单。课后练习会让你加上 KV 缓存。
+- Flash Attention——如果输入满足条件，PyTorch 2.0+ 会自动派发（auto-dispatch）；我们直接调用 `F.scaled_dot_product_attention`。
+- 混合专家（MoE）——每个 Block 只保留单个 FFN。你在第 11 课已经见过 MoE。
+
+### 2.4 目标指标（Target metrics）
+
+原文导语与逐条翻译：
+
+在一台 Mac M2 笔记本上，将一个 4 层、4 头、`d_model=128` 的 GPT 在 `tinyshakespeare.txt` 上训练 2,000 步（原课参考）：
+
+- 训练损失（training loss）大约在 6 分钟内从约 4.2（随机初始化水平）收敛到约 1.5。
+- 采样输出呈现出“莎士比亚的形状”：古体词（archaic words）、分行排版以及诸如 “ROMEO:” 这样的专有名词开始浮现。
+- 验证损失（val loss，取文本末尾留出的 10%）紧跟训练损失变化；在这个模型规模与训练预算下没有出现过拟合（overfitting）。
+
+原文此处配有 `n5-block-stack` 交互插图，演示多层 Transformer Block 堆叠后隐藏状态逐层流过的结构。
+
+### 2.5 为什么是这套零件（补充）
 
 - **pre-norm 而非 post-norm**：残差主干上没有归一化层阻挡，梯度可以无衰减地直达浅层，深层模型不用热身也能训稳（第05课）。
 - **RMSNorm 而非 LayerNorm**：省掉减均值和偏置，参数减半，2021 后的主流选择。
@@ -147,15 +196,15 @@ shift-by-one cross-entropy            ◀── Lesson 07
 - **余弦学习率 + 热身**：初期学习率小步升（避免 Adam 二阶矩未热身时的震荡），随后余弦衰减到峰值的 10%，是 2020 后的默认。
 - **梯度裁剪（范数 1.0）**：单个坏批次的尖峰梯度被整体压回，防止损失突然爆掉。
 
-### 2.3 一个批次的形状旅行（补充）
+### 2.6 一个批次的形状旅行（补充）
 
 设 B=32、N=256（块大小）、V=65、d=128：文本先被 encode 成整数流（形状无，就是一串 Python int）；`get_batch` 切出 x:(32, 256)、y:(32, 256)（同一窗口错开一位）；嵌入后 (32, 256, 128)；每个 block 原样进出（残差保持形状）；lm_head 后 logits:(32, 256, 65)；`view(-1, V)` 摊平成 (8192, 65) 与 y 的 (8192,) 做 `F.cross_entropy`，得到标量损失。反向传播沿同一形状原路返回。记住“形状不变、只在进出口变形”这条规则，读任何 Transformer 代码都不会迷路。
 
-### 2.4 训练动力学：从 4.2 到 1.5 意味着什么（补充）
+### 2.7 训练动力学：从 4.2 到 1.5 意味着什么（补充）
 
 原课说损失从 4.2 降到 1.5，这两个数用“每个位置的困惑”来读最直观：交叉熵 L 对应的平均选择数≈e^L。初始 e^4.17≈65——“在全部 65 个字符里瞎猜”，这正是均匀分布的理论值；训完 e^1.5≈4.5——“平均每个位置只在 4 个半字符里犹豫”。也就是说模型 6 分钟学会了三件事：这里该换行、这里该是元音、这里大概是人名开头的大写字母。想象一个只见过 1.1MB 文本的人脑能达到的“下一字符预测”水平，你对 1.5 这个数就不会失望——也不会对“换成 10B token 后会发生什么”失去想象（这正是[第13课](<13：缩放定律——算力、数据与参数的预算.md>)的预测曲线管的地方）。
 
-### 2.5 为什么选莎士比亚、为什么选字符级（补充）
+### 2.8 为什么选莎士比亚、为什么选字符级（补充）
 
 tinyshakespeare 约 1.1MB，2015 年以来每个字符级语言建模教程都用它（原课 Key Terms 表）——小到 CPU/笔记本可训，又“有风格到一眼能看出模型学没学到东西”：古体词（thou、hath）、固定的剧本格式（人名+冒号+换行）给了模型清晰的统计结构。字符级而不是 BPE，是为了把“分词器”这个变量从总装课上拿掉（原课：No BPE, no tokenizer drama）——65 个字符的词表让嵌入矩阵小到可以忽略，把注意力集中在装配本身。代价是同样的文本变成 5—6 倍长的 token 序列（英文平均每字符≈0.25 个 BPE token），总装课愿意付这个代价换取简单。
 
@@ -170,6 +219,14 @@ python -m pip install torch
 原课脚本 `code/main.py` 负责处理：下载 `tinyshakespeare.txt`（缺失时）或读取本地副本；字节级字符分词；90/10 训练/验证切分；支持硬件上的 bf16 autocast 训练循环；训练完成后采样。先激活你已有的 Python 虚拟环境；下文安装命令只供按需执行，本次没有替你安装 PyTorch、没有下载数据集或运行训练。（补充）字符级分词不需要任何第三方库，但训练循环与张量操作全部依赖 torch——这与第 02 课的纯标准库风格不同，是本阶段第一次引入深度学习框架。
 
 ## 四、Build It：原课分步代码与中文讲解
+
+原文 Build It 导语逐句翻译：本课使用 PyTorch。安装 `torch`（CPU 版本即可）。完整实现见 `code/main.py`。该脚本负责处理：
+
+- 当本地缺少 `tinyshakespeare.txt` 时自动下载（或直接读取本地副本）。
+- 字节级字符分词器（byte-level char tokenizer）。
+- 按 90/10 划分训练集与验证集。
+- 在支持的硬件上启用 bf16 autocast 的训练循环。
+- 训练完成后进行文本采样。
 
 > （核对）原课页面对模型主体只给出文字描述（"See `code/main.py`"），页面实际展示的代码片段为 4.1 与 4.3 两段、加架构图与输出示例；本节逐字转录这些片段，其余步骤按原文描述如实转述，不虚构未展示的类实现。
 
@@ -187,15 +244,23 @@ encode = lambda s: [stoi[c] for c in s]
 decode = lambda xs: "".join(itos[x] for x in xs)
 ~~~
 
+原文说明：65 个不重复的字符。极小的词表。一个 4 字节的 `vocab_size` 就装得下。没有 BPE，没有分词器折腾。
+
 （核对）本段假设 `tinyshakespeare.txt` 已在当前目录；原课 main.py 会在文件缺失时自动下载（见第三节）。`set(text)` 去重后排序保证词表顺序稳定，同一份文本任何时候 encode 的结果一致——可复现性的小细节。
 
 ### 4.2 第 2 步：模型（原课文字描述）
+
+原文逐句翻译：参见 `code/main.py`。这里的 Block 就是第 05 课的教科书实现——前置归一化（pre-norm）、RMSNorm、SwiGLU、因果多头注意力（causal MHA）。4 层／4 头／`d_model=128` 配置的参数量约为 ~800K。
+
+（补充，既有内容保留）
 
 原文：见 `code/main.py`。block 就是第 05 课的教科书实现——pre-norm、RMSNorm、SwiGLU、因果多头注意力。4/4/128 配置的参数量约 ~800K（原课参考；0.3 节用公式复算得 828,160，基本对上）。
 
 对照 0.3 的估算表，这里可以自查模型实现是否漏了东西（补充）：数一下你的 `model.parameters()` 总数，若与表算的差了整块的量（比如少了位置嵌入 32,768），多半是哪个模块忘了注册；若只差几个参数，多半是 RMSNorm 或绑定的差。这是总装课上最快的“装配正确性”检查。
 
 ### 4.3 第 3 步：训练循环（原课代码）
+
+原文逐句翻译：取出一个长度为 256 的随机 token 窗口批次。前向传播。做右移一位（shift-by-one）交叉熵。反向传播。执行 AdamW 步进。记录日志。如此重复。
 
 随机取长度 256 的 token 窗口批次，前向，shift-by-one 交叉熵，反向，AdamW 步进。日志。重复。
 
@@ -219,9 +284,15 @@ for step in range(max_steps):
 
 ### 4.4 第 4 步：采样（原课文字描述）
 
+原文逐句翻译：给定一个提示开头（prompt），反复前向传播，从经过 top-p 截断的 logits 中采样，将结果追加到序列末尾并继续。生成满 500 个 token 后停止。
+
+（补充，既有内容保留）
+
 原文：给一个开头（prompt），反复前向、从 top-p 截断后的 logits 里采样、追加、继续，生成 500 个 token 停止。注意每步都对全前缀重新计算注意力（没有 KV 缓存）——慢但简单，练习 3 要求补上缓存，提速预期 5—20 倍（原课参考）。
 
 ### 4.5 第 5 步：读输出（原课转录）
+
+原文逐句翻译：经过 2,000 步之后：
 
 2000 步之后的输出长这样（原课参考，原课页面转录）：
 
@@ -231,6 +302,8 @@ Away and mild will not thy friend, that thou shalt wit:
 The chief that well shame and hath been his friends,
 ...
 ```
+
+原文收尾句：这还不是真正的莎士比亚，但已经有了“莎士比亚的形状”。对于约 800K 参数、在笔记本上只训了 6 分钟的模型而言，这是一场明确的胜利。
 
 不是莎士比亚，但“有莎士比亚的形状”。对 0.8M 参数、笔记本上 6 分钟的训练来说，是明确的胜利。
 
@@ -243,7 +316,7 @@ The chief that well shame and hath been his friends,
 | 词表 | `len(chars)==65`，encode/decode 互为逆函数 | 第07课 |
 | 因果性 | 手改 x 的最后一个字符，前面位置的 logits 不变 | 第02/07课 |
 | 残差 | 把 block 换成恒等映射（跳过子层），模型仍可训 | 第05课 |
-| 形状 | 2.3 节的形状表逐一核对 | 本课 |
+| 形状 | 2.6 节的形状表逐一核对 | 本课 |
 | 参数量 | `sum(p.numel() for p in model.parameters())` 与 0.3 表对上 | 本课 |
 | 损失初值 | 随机初始化时应约等于 ln(65)≈4.16 | 第07课 |
 | 绑定 | `model.lm_head.weight is model.tok_emb.weight` 为真 | 本课 |
@@ -278,7 +351,7 @@ print(math.log(1000)) # 本机输出 6.908
 
 两个更贵的检查（需 torch 与数据，本次未执行，补充为建议）：训练前先过一遍“恒等测试”——把所有 block 设为恒等映射，模型退化为“嵌入+线性出口”，损失应仍能降到远低于 4.2 的水平，证明装配通路本身无短路；以及 0.3 的参数量断言 `abs(sum(p.numel() for p in model.parameters()) - 828160) < 1e4`（绑定嵌入时会略去重复计数，容差放 1e4）。
 
-（补充）由于原课页面没有展示模型代码，下面给出一份**我自己的参考装配骨架**——不是原课代码、本机也未运行（无 torch 环境），只用于对照你按 4.2 描述写的实现，帮你确认没有漏装零件。形状注释与 2.3 节一一对应：
+（补充）由于原课页面没有展示模型代码，下面给出一份**我自己的参考装配骨架**——不是原课代码、本机也未运行（无 torch 环境），只用于对照你按 4.2 描述写的实现，帮你确认没有漏装零件。形状注释与 2.6 节一一对应：
 
 ~~~python
 # 本块中文说明：（补充，非原课代码，未运行）总装参考骨架，对照用。
@@ -358,6 +431,18 @@ class GPT(nn.Module):
 
 ## 六、Use It：使用现成工具
 
+原文 Use It 一节逐句翻译：
+
+这份总装项目是一套参考架构。要把它推进成一个真正可用的模型，有三条扩展路线：
+
+1. **更换分词器。** 使用 BPE（例如 `tiktoken.get_encoding("cl100k_base")`，补充：OpenAI 开源的字节对编码词表之一）。词表大小会从 65 暴涨到约 50,000。模型容量需要同步放大以作补偿。
+2. **在更大的语料上训练。** 使用 `OpenWebText` 或 `fineweb-edu`（HuggingFace；补充：两者分别是开源复现 GPT-2 网页语料与经教育质量筛选的大规模英文预训练语料）。在单张 A100 上用 10B token 训练一个 125M 参数的 GPT 大约需要 24 小时（原课参考）。
+3. **加入 RoPE ＋ KV 缓存 ＋ Flash Attention。** 下面的课后练习会逐一带你完成。
+
+这样最终会得到一个 125M 参数、能生成流畅英文的 GPT。它不是前沿大模型。但同一条代码路径——只是规模更大——正是 Karpathy、EleutherAI 和艾伦人工智能研究所（Allen Institute）在 2026 年用来训练研究检查点（research checkpoints）的做法。
+
+（补充，既有概括与延伸保留）
+
 这台总装机是参考架构。原课给出三条通往“真实模型”的扩展路线：
 
 1. **换分词器**：用 BPE（如 `tiktoken.get_encoding("cl100k_base")`），词表从 65 跳到约 50,000——模型容量必须跟着扩容补偿（0.3 的嵌入行会从 64,000 涨到数百万，正是原课提醒的原因）。
@@ -385,6 +470,8 @@ class GPT(nn.Module):
 
 ## 八、Ship It：本课可复用的中文检查模板
 
+原文 Ship It 一节逐句翻译：参见 `outputs/skill-transformer-review.md`。该技能（skill）会对照此前全部 13 课的内容，逐项审查一个从零实现的 Transformer 是否正确。
+
 原课 Ship It 产出 `outputs/skill-transformer-review.md`（按前 13 课逐项审查一个从零实现的 Transformer 的正确性）。改写成中文自查模板（补充）：
 
 ~~~markdown
@@ -393,6 +480,16 @@ class GPT(nn.Module):
 
 ## 九、Exercises：保留原课练习与验收方法
 
+原文 Exercises 逐题完整翻译（原文已标注 Easy / Medium / Hard 难度）：
+
+1. **Easy.** 运行 `code/main.py`。验证你训练好的模型在最后一步的验证损失（validation loss）低于 2.0。把 `max_steps` 从 2,000 改成 5,000——验证损失还会继续改善吗？
+2. **Medium.** 将可学习的位置嵌入替换为 RoPE。在 `MultiHeadAttention` 内部对 Q 和 K 施加旋转。重新训练并验证验证损失至少不高于原版。
+3. **Medium.** 在采样循环中实现 KV 缓存（KV cache）。在有缓存与无缓存两种模式下各生成 500 个 token。在笔记本电脑上，墙钟时间（wall-clock）应提升 5–20 倍（原课参考）。
+4. **Hard.** 为模型增加第二个输出头，用来预测“下一个再加一个”的 token（MTP——来自 DeepSeek-V3 的多 token 预测，Multi-Token Prediction；补充：即在位置 $t$ 同时预测 $t+1$ 与 $t+2$，用额外监督信号增强主干表示）。联合训练。它有帮助吗？
+5. **Hard.** 将每个 Block 中的单个 FFN 替换为 4 专家的混合专家（MoE）：路由器（router）＋ top-2 路由。观察在匹配激活参数量（matched active parameters）下验证损失如何变化。
+
+（补充，既有练习摘要与验收标准保留）
+
 1. 原课 Easy：运行 `code/main.py`，验证最终验证损失 <2.0；把 `max_steps` 从 2000 改成 5000，验证损失是否继续改善？验收标准：能报告两组 val loss 并解释变化方向（继续下降=模型还没吃饱；走平=容量/数据到顶）。
 2. 原课 Medium：把可学习位置嵌入换成 RoPE，在 `MultiHeadAttention` 内对 Q、K 施加旋转，训练并验证 val loss 至少不差于原版。验收标准：两版 val loss 并排报告；能指出 RoPE 的外推性质让更长上下文的生成不崩（对照第04课）。
 3. 原课 Medium：在采样循环里实现 KV 缓存，有无缓存各生成 500 token 对比墙钟时间，笔记本上应有 5—20 倍改善（原课参考）。验收标准：两段输出文本质量一致（缓存不改变结果，只改变速度——若文本变了，缓存写错了）。
@@ -400,6 +497,21 @@ class GPT(nn.Module):
 5. 原课 Hard：把每层单 FFN 换成 4 专家 MoE（路由 + top-2），在匹配激活参数下看 val loss 变化。验收标准：能说明“匹配激活参数”怎么控制变量（见第11课），并报告路由负载是否均衡。
 
 ## 十、术语与完成标准
+
+原课 Key Terms 表（8 个术语）的完整中译：
+
+| 术语 | 人们怎么说 | 实际含义 |
+|---|---|---|
+| nanoGPT | “Karpathy 的教程仓库” | 极简解码器 Transformer 训练代码，约 300 行；公认的经典参考实现 |
+| tinyshakespeare | “标准玩具语料” | 约 1.1 MB 的文本；2015 年以来几乎每个字符级语言模型教程都在用它 |
+| 绑定嵌入（Tied embeddings） | “共享输入／输出矩阵” | LM head 的权重等于词嵌入矩阵的转置；节省参数且提升质量 |
+| bf16 autocast | “训练精度技巧” | 前向与反向用 bf16 计算、优化器状态保留 fp32；2021 年以来的标准做法 |
+| 梯度裁剪（Gradient clipping） | “防尖峰” | 将全局梯度范数封顶在 1.0；防止训练发散爆炸 |
+| 余弦学习率调度（Cosine LR schedule） | “2020 年以后的默认配置” | 学习率先线性爬升（热身，warmup），再按余弦曲线衰减至峰值的 10% |
+| MFU | “模型 FLOP 利用率” | 实际达到的 FLOPs 除以理论峰值；2026 年稠密模型 40%、MoE 30% 即算强劲 |
+| 验证损失（Val loss） | “留出损失” | 在模型从未见过的数据上计算的交叉熵；过拟合探测器 |
+
+（补充，既有白话速查保留）
 
 解码器 Transformer：只含因果掩码半边的生成式架构；字符级分词器：每字符一个 token、词表=不同字符数；GPTConfig：超参数集中管理；因果注意力：位置 i 只见 ≤i；RMSNorm：只除均方根的归一化；SwiGLU：门控+激活两分支的 FFN；pre-norm：子层前归一化、残差主干干净；绑定嵌入：lm_head 权重=词嵌入转置；shift-by-one 交叉熵：错开一位的自监督目标；AdamW：解耦权重衰减的 Adam；余弦学习率：热身后余弦衰减；梯度裁剪：全局范数封顶 1.0；bf16 autocast：混合精度训练；验证损失：留出文本上的交叉熵；MFU：实际/理论 FLOPs；top-p 采样：累计概率 p 内截断后随机挑；nanoGPT：Karpathy 的约 300 行参考实现。
 
@@ -416,6 +528,12 @@ class GPT(nn.Module):
 ## 十一、验证范围与来源许可
 
 原课页面展示了 2 个 Python 代码片段（4.1 数据、4.3 训练循环）、1 张架构图、1 段采样输出，均逐字转录；模型实现与采样细节为原课文字描述，页面未展示代码本体，本节如实转述并标注，未虚构类实现。第五节的参考装配骨架是我自己的补充实现（明确标注“非原课代码”），本机无 torch 环境未运行，仅通过 `ast.parse` 静态语法检查；其参数量断言用 0.3 的公式手算核对（GPTConfig(65) → 828,160）。原课的目标指标（4.2→1.5、6 分钟、~800K、ROMEO 输出、5—20 倍缓存加速、A100 24 小时）均为原课参考。0.3 与第五节的参数量复算（小配置 277,056、课程配置 828,160、GPT-2 类比 124,140,288）与 ln(65)≈4.174、e^4.17≈64.7、e^1.5≈4.48、e²≈7.39 已于 2026-11-06 在本机用 Python 标准库实际运行复核通过（属公式复算，不构成训练实验）。未做：安装 PyTorch、下载数据、训练、采样、运行骨架。
+
+2026-12-27 重写记录：按「原文完整翻译＋公式解读＋相关概念补充，只多不少」规范重写本篇。补齐的原文内容：篇首原文一句话导语（“十三课。一个模型。不走捷径。”）与元信息（类型 Build、语言 Python、前置第七阶段第 01 至 13 课、时长约 120 分钟；并核对仓库 `code/` 仅含 `main.py`）；一节 The Problem 三段逐句翻译并注明“原文无 Learning Objectives 一节”；二节按原文 The Concept 顺序补齐 `capstone.svg` 与 `n5-block-stack` 两处插图文字提及、`What we ship`（2.2，7 条）、`What we don't ship`（2.3，4 条）、`Target metrics`（2.4，导语＋3 条）；四节 Build It 导语（5 条脚本职责）及 Step 1–5 逐句翻译；六节 Use It 导语、三条扩展与收尾段逐句翻译（并补充 `cl100k_base`、`OpenWebText`/`fineweb-edu` 简释）；八节 Ship It 逐句翻译；九节 Exercises 5 题完整逐句翻译（并补充 MTP 简释，核对原文确有 Easy/Medium/Hard 难度标签）；十节补齐原课 Key Terms 三列表格（8 个术语）完整中译；十一节补齐 Further Reading（1 条，保留链接）。图与公式：原文无 mermaid 图、无独立数学公式（图 0 张重绘、插图提及 2 处、ASCII 图 1 块沿用既有块零改动；公式 0 处）。小节重排：二节将原文 Concept 的 2.2–2.4 排入对应位置，既有独有小节顺延重编号为 2.5–2.8，并同步更新正文两处交叉引用（4.6 表格与第五节骨架导语中的“2.3 节”→“2.6 节”）。勘误：0 处（原文 Exercises 确标 Easy/Medium/Hard，既有难度标签无误）。代码块零改动；既有全部补充内容零删减；本次未运行代码，历史验证记录（2026-11-06）原样保留。
+
+原文 Further Reading 部分的中译：
+
+- [The Annotated Transformer (Harvard NLP)](https://nlp.seas.harvard.edu/annotated-transformer/)——经典的逐行注释版 Transformer 实现。
 
 原项目按 [MIT License](https://github.com/rohitg00/ai-engineering-from-scratch/blob/main/LICENSE) 发布；作者 Rohit Ghumare。新增的中文解释、注释及纠错为学习整理。保留许可声明：
 

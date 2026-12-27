@@ -2,7 +2,7 @@
 
 > 本篇按原课结构整理为中文自学笔记。必要代码直接嵌入正文；不创建脚本附件。标为“原课参考”的数值不是本机实测。
 
-来源：[课程](https://aiengineeringfromscratch.com/lesson?path=phases%2F07-transformers-deep-dive%2F06-bert-masked-language-modeling) · [原课文档](https://github.com/rohitg00/ai-engineering-from-scratch/blob/main/phases/07-transformers-deep-dive/06-bert-masked-language-modeling/docs/en.md)。原题：BERT — Masked Language Modeling。
+来源：[课程](https://aiengineeringfromscratch.com/lesson?path=phases%2F07-transformers-deep-dive%2F06-bert-masked-language-modeling) · [原课文档](https://github.com/rohitg00/ai-engineering-from-scratch/blob/main/phases/07-transformers-deep-dive/06-bert-masked-language-modeling/docs/en.md)。原题：BERT — Masked Language Modeling。原文一句话导语：“GPT 预测下一个词。BERT 预测一个缺失的词。一句话的差别——以及此后半个十年里一切以嵌入（embedding）为形态的技术。”原文元信息：类型 Build；语言 Python；前置第七阶段第 05 课（完整 Transformer）、第五阶段第 02 课（文本表示）；时长约 45 分钟。
 
 ## 零、初学者先读：先看懂“完形填空”，再学 BERT
 
@@ -28,6 +28,13 @@ BERT 做的事一句话讲完：把句子里的 15% 的词挖掉，让模型**�
 - 对比损失（contrastive loss）=句子嵌入模型的训练目标：相似的句子对靠近、不相似的远离
 - WordPiece / BPE=两种子词分词算法；原版 BERT 用 WordPiece，ModernBERT 换成 BPE
 - ModernBERT=2024 年 12 月发布的编码器翻新版：RoPE + GeGLU + pre-norm RMSNorm + 交替局部/全局注意力 + 8K 上下文
+
+（补充）原文还会提到若干 NLP 背景概念，先用一句话认个脸熟：
+
+- ELMo（2018）=用双向 LSTM 预训练上下文词向量的先驱，把“同一词在不同语境有不同向量”带进主流，但难以像 Transformer 那样整体微调泛化
+- RoBERTa / ALBERT / ELECTRA / DeBERTa-v3=BERT 之后的代表性编码器变体：RoBERTa 去掉 NSP 并增大数据与批量；ALBERT 通过参数共享瘦身；ELECTRA 用“识别被替换 token”替代 MLM 提升算力效率；DeBERTa-v3 改进相对位置注意力与预训练目标
+- GLUE（General Language Understanding Evaluation）=一套覆盖情感、蕴含、相似度等 9 项任务的英文自然语言理解综合评测基准
+- NER / NLI / SST-2=三类常见理解任务：NER（命名实体识别）给每个 token 标人名/地名/机构；NLI（自然语言推理／蕴含）判断前提与假设是蕴含、矛盾还是中立；SST-2 是经典的电影评论二分类情感数据集
 
 ### 0.3 用小数字走一遍
 
@@ -79,22 +86,62 @@ BERT 做的事一句话讲完：把句子里的 15% 的词挖掉，让模型**�
 
 ## 一、这一课解决什么问题？
 
+原文 The Problem 一节逐句翻译：
+
+在 2018 年，每一个自然语言处理（NLP）任务——情感分析（sentiment）、命名实体识别（NER）、问答（QA）、文本蕴含（entailment）——都要在各自的标注数据上从零训练自己的模型。当时并没有一个预训练好的“懂英语”检查点（checkpoint）可以直接拿来微调。ELMo（2018）证明了可以用双向 LSTM 预训练上下文嵌入（contextual embeddings）；它有帮助，但没能泛化开来。
+
+BERT（Devlin et al., 2018）提出了这样一个问题：如果我们拿一个 Transformer 编码器（transformer encoder），在互联网上的每一句话上训练它，强迫它根据两侧上下文来预测缺失的词，会怎样？然后你只需在下游任务上微调一个输出头（head）。其参数效率是一场颠覆性的启示。
+
+结果是：在 18 个月内，BERT 及其变体（RoBERTa、ALBERT、ELECTRA）统治了当时存在的每一份 NLP 排行榜。到 2020 年，地球上每一个搜索引擎、内容审核流水线和语义搜索系统里面都有一个 BERT。
+
+到了 2026 年，纯编码器模型（encoder-only models）依然是分类、检索和结构化抽取（structured extraction）的正确工具——它们每个 token 的运行速度比解码器（decoders）快 5–10 倍，而且它们的嵌入是每一个现代检索技术栈的骨干（backbone）。ModernBERT（2024 年 12 月）用 Flash Attention + RoPE + GeGLU 把这一架构推进到了 8K 上下文长度。
+
+（补充，既有概括保留）
+
 2018 年的 NLP 现状：每个任务一个模型、一批标注数据、从零训练，没有一个可以微调的“预训练懂英语”检查点。ELMo（2018）用双向 LSTM 预训练上下文嵌入，有帮助但不能泛化。BERT（Devlin et al. 2018）的问题是：拿一个 Transformer 编码器、用全网文本、逼它从**两侧**上下文预测被遮的词，然后微调一个头到下游任务——参数效率是划时代的。结果：18 个月内 BERT 与变体（RoBERTa、ALBERT、ELECTRA）统治了所有 NLP 排行榜（原课参考）。2026 年，编码器-only 仍是分类、检索、结构化抽取的正确工具——每个 token 比 decoder 快 5—10 倍，其嵌入是现代检索栈的 backbone；ModernBERT（2024-12）用 Flash Attention + RoPE + GeGLU 把架构推到 8K 上下文（原课参考）。一句话总结本课的工程意义：如果你 2026 年在做“给文本打标签”或“找相似文本”的系统，第一反应仍然应该是编码器，而不是大语言模型。
+
+（核对：原文 `docs/en.md` 本课未设 Learning Objectives 一节，不虚构。）
 
 ## 二、核心概念与推导
 
+原文此处有配图 `../assets/bert-mlm.svg`（图注：“掩码语言建模：挑选 token、将其掩码、预测原词”），直观展示了从输入句子中随机选中部分 token 替换为 `[MASK]`、经双向编码器编码后在掩码位置还原原词的整体流程。
+
 ### 2.1 训练信号：完形填空
 
-原课例句 `the quick brown fox jumps over the lazy dog`，随机遮 15%：
+原文：拿一个句子：`the quick brown fox jumps over the lazy dog`。
+
+原文：随机掩码（mask）15% 的 token：
 
 ```
 input:  the [MASK] brown fox jumps [MASK] the lazy dog
 target: the quick brown fox jumps over   the lazy dog
 ```
 
+原文：训练模型在被掩码的位置预测原始 token。因为编码器是双向的，预测位置 1 的 `[MASK]` 可以利用位置 2 及之后的 `brown fox jumps`。这正是 GPT 做不到的事。
+
+（补充）把 BERT 与 GPT 的训练目标写成数学公式，对比一目了然：
+
+$$\mathcal{L}_{\text{MLM}}(\theta) = -\frac{1}{|M|} \sum_{i \in M} \log P_{\theta}\!\left(x_i \mid \tilde{x}\right)$$
+
+公式解读：$\tilde{x}$ 是经过 15% 掩码污染后的输入序列，$M$ 是被选中的掩码位置集合，$|M|$ 是选中位置的个数（约占整句长度的 15%），$x_i$ 是第 $i$ 个位置原本的真实 token，$\theta$ 是编码器与 MLM 头的全部参数。最外层的求和只遍历 $i \in M$——未选中的位置不产生梯度，这直接对应代码里把其余位置 `labels` 设为 `-100` 的做法；而条件部分是整条 $\tilde{x}$（左右上下文都在），这就是双向建模的数学写法，与下一课 GPT 只看前文的 $P_{\theta}(x_t \mid x_{<t})$ 形成鲜明对照。
+
+（补充，既有内容保留）
+
+原课例句 `the quick brown fox jumps over the lazy dog`，随机遮 15%：
+
 训练模型在遮罩位置预测原词。因为编码器是双向的，位置 1 的预测能用上位置 2 之后的 `brown fox jumps`——**这正是 GPT 做不到的事**。GPT 预测 P(x_t | x_{<t})（只看左边），BERT 预测 P(x_masked | x_unmasked)（两侧都看）。损失只发生在被遮位置。
 
 ### 2.2 掩码规则：80/10/10
+
+原文：在被选中用于预测的那 15% 的 token 中：
+
+- 80% 被替换为 `[MASK]`。
+- 10% 被替换为随机 token。
+- 10% 保持原样不变。
+
+原文：为什么不总是替换成 `[MASK]`？因为 `[MASK]` 在推理（inference）时永远不会出现。如果训练模型在 100% 的掩码位置都期待见到 `[MASK]`，就会在预训练（pretraining）与微调（fine-tuning）之间制造分布偏移（distribution shift）。10% 随机替换 + 10% 保持不变让模型“保持诚实”。
+
+（补充，既有内容保留）
 
 被选中的 15% token 里：
 
@@ -106,9 +153,15 @@ target: the quick brown fox jumps over   the lazy dog
 
 ### 2.3 NSP 的兴亡
 
+原文：原版 BERT 还同时在下一句预测（Next Sentence Prediction，NSP）上训练：给定两个句子 A 和 B，预测 B 是否紧跟在 A 后面。RoBERTa（2019）对它做了消融实验（ablation），证明 NSP 是有害的而非有益的。现代编码器直接跳过了它。
+
+（补充，既有内容保留）
+
 原版 BERT 还有第二个任务：给句 A 和句 B，判断 B 是否紧跟 A。RoBERTa（2019）消融后发现 NSP 有害无益，现代编码器都跳过它。教学价值：不是论文里的每个组件都值得保留——消融实验是裁判。
 
 ### 2.4 2024 的 ModernBERT：换零件对照表
+
+原文导语：2024 年的 ModernBERT 论文用 2026 年的基础原语（primitives）重建了编码器块：
 
 | 部件 | 原版 BERT（2018） | ModernBERT（2024） |
 |------|----------------------|-------------------|
@@ -119,9 +172,17 @@ target: the quick brown fox jumps over   the lazy dog
 | 上下文长度 | 512 | 8192 |
 | 分词器 | WordPiece | BPE |
 
+原文：而且与 2018 年的技术栈不同，它原生支持 Flash Attention。在 8K 序列长度下，它的推理速度比 DeBERTa-v3 快 2–3 倍，同时 GLUE 分数更高。
+
+（补充）表中几项 2024 现代替换件的直觉：RoPE（旋转位置编码，见 Phase 7 第 04 课）把相对位置编进 Q/K 旋转角度，支持平滑外推到 8K 长上下文；GeGLU 用门控线性单元替代普通 GELU，表达力更强；pre-norm RMSNorm 省去均值计算并把归一化放到子层之前，深层训练更稳；交替局部（窗口 128）+ 全局注意力让大部分层只需线性复杂度，避免 8K 长度下 $O(N^2)$ 显存爆炸。
+
+（补充，既有内容保留）
+
 与 2018 栈不同，它原生支持 Flash Attention。原课给的参考数字：序列长 8K 时推理比 DeBERTa-v3 快 2—3 倍，且 GLUE 分数更好（原课参考）。
 
 ### 2.5 2026 年仍选编码器的场景
+
+原文表格中译（原文标题：Use cases that still pick an encoder in 2026）：
 
 | 任务 | 编码器为什么赢 |
 |------|---------------------------|
@@ -130,6 +191,10 @@ target: the quick brown fox jumps over   the lazy dog
 | NER / token 标注 | 逐位置输出，天然双向 |
 | 零样本蕴含（NLI） | 编码器顶上加分类头即可 |
 | RAG 重排序器 | 交叉编码器打分，比 LLM 重排快 10 倍 |
+
+原文此处有 `transformer-residual` 插图，演示 Transformer 编码器块内部的残差连接（residual connection）与归一化数据流。
+
+（补充，既有内容保留）
 
 共同点：这些任务要的都是“对给定文本的理解表示”，而不是“往下写新文本”。
 
@@ -142,7 +207,7 @@ target: the quick brown fox jumps over   the lazy dog
 | 预测什么 | 被遮住的词 P(x_masked \| x_unmasked) | 下一个词 P(x_t \| x_{<t}) |
 | 看得见哪边 | 左右两侧（双向） | 只有左边（因果） |
 | 每个位置都有损失吗 | 只有约 15% 的位置 | 100% 的位置 |
-| 训练与推理形态一致吗 | 不一致（推理时没有 jekt） | 一致（都是“接着往下写”） |
+| 训练与推理形态一致吗 | 不一致（推理时没有 `[MASK]`） | 一致（都是“接着往下写”） |
 | 能生成文本吗 | 不能 | 能 |
 | 擅长 | 理解类任务：分类、检索、标注 | 生成类任务：写作、对话、代码 |
 
@@ -161,6 +226,8 @@ python -m pip install transformers torch
 ## 四、Build It：原课分步代码与中文讲解
 
 ### 4.1 第 1 步：掩码逻辑
+
+原文：参见 `code/main.py`。函数 `create_mlm_batch` 接收一个 token ID 列表、一个词表大小（vocab size）和一个掩码概率（mask probability）。它返回输入 ID（已应用掩码）和标签（labels，仅在被掩码的位置保留原词 ID，其余位置为 -100——这是 PyTorch 的忽略索引约定）。
 
 原课 `create_mlm_batch`（逐字转录，仅加中文注释）：输入 token ID 列表、词表大小、掩码概率；返回应用掩码后的 input_ids 和 labels（只在遮罩位置有原词 ID，其余 −100——PyTorch 的忽略索引约定）。
 
@@ -188,15 +255,27 @@ def create_mlm_batch(tokens, vocab_size, mask_prob=0.15, rng=None):
 
 ### 4.2 第 2 步：迷你语料上跑 MLM 预测
 
+原文：在 20 个词的词表、200 个句子上训练一个 2 层编码器 + MLM 头。无梯度——我们只做前向传播的健全性检查（sanity checks）。完整训练需要 PyTorch。
+
+（补充，既有内容保留）
+
 原课描述：在 20 个词的词表、200 个句子上训练“2 层编码器 + MLM 头”。无梯度——只做前向 sanity check；完整训练需要 PyTorch。课程页未内嵌这一步的代码。
 
 ### 4.3 第 3 步：对比掩码类型
+
+原文：展示三分支规则（three-way rule）如何让模型在没有 `[MASK]` 的情况下依然可用。分别在一个未掩码的句子和一个已掩码的句子上做预测。两者都应当产出合理的 token 分布，因为模型在训练时见过这两种模式。
+
+（补充，既有内容保留）
 
 原课描述：展示三分支规则（80/10/10）如何让模型在没有 `masked` token 的情况下仍可用——对一个未遮的句子和一个遮了的句子分别预测，两者都应给出合理的 token 分布，因为训练时两种模式都见过。
 
 ### 4.4 第 4 步：微调任务头
 
-原课描述：把 MLM 头换成分類头，接到玩具情感数据集上。只训头，编码器冻结——这是每个 BERT 应用都遵循的模式。课程页未内嵌这一步的代码。
+原文：在一个玩具情感数据集上，把 MLM 头替换为分类头（classification head）。只有输出头参与训练，编码器保持冻结（frozen）。这是每一个 BERT 应用都会遵循的模式。
+
+（补充，既有内容保留）
+
+原课描述：把 MLM 头换成分类头，接到玩具情感数据集上。只训头，编码器冻结——这是每个 BERT 应用都遵循的模式。课程页未内嵌这一步的代码。
 
 ## 五、把代码运行起来：补充入口与检查
 
@@ -276,6 +355,16 @@ out = model(**inputs).last_hidden_state   # (1, N, 768)
 # 中文注释：输出是每个位置的上下文嵌入；[CLS] 位置的向量即可当句向量用。
 ~~~
 
+原文逐段翻译：
+
+**嵌入模型就是微调过的 BERT。** 像 `all-MiniLM-L6-v2` 这样的 `sentence-transformers` 模型，本质上就是用对比损失（contrastive loss）训练的 BERT。编码器还是同一个，改变的只是损失函数。
+
+**交叉编码器重排序器（cross-encoder rerankers）同样是微调过的 BERT。** 它在 `[CLS] query [SEP] doc [SEP]` 上做句对分类（pair-classification）。查询（query）与文档（doc）之间的双向注意力，正是交叉编码器在质量上胜过双编码器（biencoders）的原因。
+
+**2026 年什么时候不要选 BERT。** 任何生成式任务。编码器没有合理的方式来自回归地（autoregressively）生成 token。此外，在 1B 参数以下的场景中，小型解码器（如 Phi-3-Mini、Qwen2-1.5B）能够以更高的灵活性匹配同等质量。
+
+（补充，既有内容保留）
+
 原课点名的三个事实：**嵌入模型就是微调过的 BERT**——`sentence-transformers` 里 `all-MiniLM-L6-v2` 这类模型是拿对比损失训练的 BERT，编码器没变，损失换了。**交叉编码器重排序器也是微调 BERT**——成对分类 `[CLS] query [SEP] doc [SEP]`，查询和文档之间的双向注意力正是交叉编码器质量胜过双编码器的原因。**2026 年什么时候别选 BERT**：任何生成任务——编码器没法自回归地产出 token；还有 1B 参数以下的场景，小 decoder（Phi-3-Mini、Qwen2-1.5B）能以更大灵活性打平质量（原课参考）。
 
 ## 七、失败模式、原文边界与工程注意
@@ -293,6 +382,8 @@ out = model(**inputs).last_hidden_state   # (1, N, 768)
 
 ## 八、Ship It：本课可复用的中文检查模板
 
+原文 Ship It 一节说明：参见 `outputs/skill-bert-finetuner.md`。该技能文档为一项新的分类或抽取任务界定 BERT 微调方案（骨干模型选择、输出头规格、数据、评估与停止条件）。
+
 原课产出 `outputs/skill-bert-finetuner.md`（为一个新分类/抽取任务规划 BERT 微调：骨干选择、头设计、数据、评估、停止条件）。中文学习版自查模板（直接保存在本篇，不另建文件）：
 
 ~~~markdown
@@ -306,6 +397,21 @@ out = model(**inputs).last_hidden_state   # (1, N, 768)
 3. 原课 Hard：在公开数据集的 10,000 句上训练一个微型 BERT（2 层、d=64），把 `[CLS]` 微调到 SST-2 情感分类；与同参数量的 decoder-only 基线对比谁赢。验收标准：两个模型在相同数据与参数预算下的 SST-2 准确率对比，并能从“双向 vs 单向”解释差异方向。
 
 ## 十、术语与完成标准
+
+原课 Key Terms 表（8 个术语）的完整中译：
+
+| 术语 | 人们怎么说 | 实际含义 |
+|------|-----------|----------|
+| MLM | “掩码语言建模” | 训练信号：随机用 `[MASK]` 替换 15% 的 token，预测原始 token |
+| 双向（Bidirectional） | “两边都看” | 编码器注意力没有因果掩码——每个位置都能看到其他所有位置 |
+| `[CLS]` | “池化 token（the pooler token）” | 加在每个序列最前面的特殊 token；它的最终嵌入被用作句级表示 |
+| `[SEP]` | “分段分隔符（segment separator）” | 分隔成对序列（例如查询/文档、句 A/句 B） |
+| NSP | “下一句预测” | BERT 的第二个预训练任务；在 RoBERTa 中被证明无用，2019 年后被淘汰 |
+| 微调（Fine-tuning） | “适配到某个任务” | 让编码器基本保持冻结，在顶部训练一个小头用于下游任务 |
+| 交叉编码器（Cross-encoder） | “重排序器（a reranker）” | 同时接收查询与文档作为输入、输出相关性分数的 BERT |
+| ModernBERT | “2024 翻新版” | 用 RoPE、RMSNorm、GeGLU、交替局部/全局注意力与 8K 上下文重建的编码器 |
+
+（补充，既有紧凑版术语汇总保留）
 
 MLM（masked language modeling）：随机替换 15% token 后预测原词的训练信号；双向（bidirectional）：注意力无因果掩码、每位置见所有位置；`[CLS]`：句首特殊 token，最终向量作句级表示；`[SEP]`：成对输入的分隔符；NSP（next sentence prediction）：被 RoBERTa 消融淘汰的第二预训练任务；微调（fine-tuning）：编码器基本冻结、顶上训小头；交叉编码器（cross-encoder）：查询+文档同入一个 BERT 输出相关性分；ModernBERT：RoPE+GeGLU+RMSNorm+交替局部/全局注意力+8K 上下文的 2024 编码器。
 
@@ -323,6 +429,16 @@ MLM（masked language modeling）：随机替换 15% token 后预测原词的训
 ## 十一、验证范围与来源许可
 
 课程页抓取成功（2026-11-06）；原课文档 raw.githubusercontent 与 github.com 页均不可达（502/504），与此前阶段相同，以课程页为准整理。原课页内嵌代码两段——`create_mlm_batch` 与 Use It 的 ModernBERT 加载——已逐字转录（仅加中文注释，未改逻辑）；Build It Steps 2—4 页面只有文字描述，本篇如实标注未虚构。0.3 节 softmax/损失手算已于本机 Python 3.12 复核（probs=[0.0449, 0.0496, 0.8157, 0.0449, 0.0449]、损失 0.2037）；第五节补充代码通过 `ast.parse` 静态检查并实际执行通过。未执行任何训练、未下载模型或数据集。标“原课参考”的数值均来自课程页原文。
+
+2026-12-27 重写记录：按『原文完整翻译＋公式解读＋相关概念补充，只多不少』规范以仓库 `docs/en.md` 为正本重写本篇。补齐的原文内容：篇首原文一句话导语与元信息（类型／语言／前置／时长，核对 `code/` 仅含 `main.py`）；一节 The Problem 四段逐句翻译（并核对原文无 Learning Objectives 一节，未虚构）；二节开头提及原文配图 `../assets/bert-mlm.svg`，2.1—2.5 逐段逐句补译（含 2.5 末提及原文 `transformer-residual` 插图）；四节 Build It Steps 1—4 原文说明逐句翻译；六节 Use It 三段要点逐句翻译；八节 Ship It 产出说明逐句翻译；十节 Key Terms 完整三列表格（8 个术语）中译；十一节补入原文 Further Reading 全部 5 条中译与链接。图：原文无 mermaid 图，配图 `../assets/bert-mlm.svg` 与 `transformer-residual` 插图块各 1 处均已在对应位置文字提及。公式：原文无独立公式块，于 2.1 补充 MLM 损失函数公式 1 处并紧跟“公式解读”，于 0.2 与 2.4 补充 ELMo／BERT 变体／GLUE／NER／NLI／SST-2 与 ModernBERT 现代组件直觉。勘误 2 处：① 2.6 表格第 4 行错别字“没有 jekt”更正为“没有 `[MASK]`”；② 4.4 既有段落繁体错字“分類头”更正为“分类头”（注：原文 Exercises 自带 Easy/Medium/Hard 难度标签，原标注准确未改）。小节编号（零、一～十一及 2.1—2.6）与原文顺序完全一致，未重排，全部交叉引用有效。既有 8 个围栏代码块逐字零改动，既有补充内容零删减。本次未运行代码，历史验证记录（2026-11-06）原样保留。
+
+原文 Further Reading 部分的中译：
+
+- [Devlin et al. (2018). BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding](https://arxiv.org/abs/1810.04805)——原版论文。
+- [Liu et al. (2019). RoBERTa: A Robustly Optimized BERT Pretraining Approach](https://arxiv.org/abs/1907.11692)——如何正确训练 BERT；移除了 NSP。
+- [Clark et al. (2020). ELECTRA: Pre-training Text Encoders as Discriminators Rather Than Generators](https://arxiv.org/abs/2003.10555)——替换 token 检测在同等算力下胜过 MLM。
+- [Warner et al. (2024). Smarter, Better, Faster, Longer: A Modern Bidirectional Encoder](https://arxiv.org/abs/2412.13663)——ModernBERT 论文。
+- [HuggingFace `modeling_bert.py`](https://github.com/huggingface/transformers/blob/main/src/transformers/models/bert/modeling_bert.py)——权威编码器实现参考。
 
 原项目按 [MIT License](https://github.com/rohitg00/ai-engineering-from-scratch/blob/main/LICENSE) 发布；作者 Rohit Ghumare。新增的中文解释、注释及纠错为学习整理。保留许可声明：
 

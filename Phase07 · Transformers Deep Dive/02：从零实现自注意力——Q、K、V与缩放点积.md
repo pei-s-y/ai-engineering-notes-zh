@@ -2,7 +2,7 @@
 
 > 本篇按原课结构整理为中文自学笔记。必要代码直接嵌入正文；不创建脚本附件。标为“原课参考”的数值不是本机实测。
 
-来源：[课程](https://aiengineeringfromscratch.com/lesson?path=phases%2F07-transformers-deep-dive%2F02-self-attention-from-scratch) · [原课文档](https://github.com/rohitg00/ai-engineering-from-scratch/blob/main/phases/07-transformers-deep-dive/02-self-attention-from-scratch/docs/en.md)。原题：Self-Attention from Scratch。
+来源：[课程](https://aiengineeringfromscratch.com/lesson?path=phases%2F07-transformers-deep-dive%2F02-self-attention-from-scratch) · [原课文档](https://github.com/rohitg00/ai-engineering-from-scratch/blob/main/phases/07-transformers-deep-dive/02-self-attention-from-scratch/docs/en.md)。原题：Self-Attention from Scratch。原文一句话导语：“注意力就像一张查找表，每个词都在问‘谁对我重要？’——然后自己学出答案。”原文元信息：类型 Build；语言 Python（核对：仓库 `code/` 除 `self_attention.py` 外，另含 `main.jl`、`main.rs` 的 Julia/Rust 实现）；前置第三阶段（深度学习核心）、第五阶段第 10 课（序列到序列）；时长约 90 分钟。
 
 ## 零、初学者先读：注意力就是一次“软查询”
 
@@ -108,13 +108,32 @@ $$S=\begin{bmatrix}2&1&2\\6&3&6\\0&0&0\end{bmatrix}$$
 
 ## 一、这一课解决什么问题？
 
+原文 The Problem 一节逐句翻译：
+
+RNN 一次处理一个 token。等你走到第 50 个 token 时，来自第 1 个 token 的信息已经被挤压着穿过 50 步压缩。长程依赖（long-range dependencies）被压碎在一个固定尺寸的隐状态（hidden state）里——这是一个再多 LSTM 门控（gating）也无法彻底解决的瓶颈。
+
+2014 年的 Bahdanau 注意力论文指出了修补办法：让解码器回头看每一个编码器位置，自己决定哪些位置对当前步重要。但它依然是外挂在 RNN 之上的。2017 年的《Attention Is All You Need》论文提出了更尖锐的问题：如果注意力是**唯一**的机制呢？不要循环，不要卷积，只要注意力。
+
+自注意力（self-attention）让序列中的每个位置在单次并行步骤里关注到其他所有位置。这正是 Transformer 速度快、可扩展且占据主导地位的原因。
+
+（补充，既有概括保留）：
+
 RNN 一个 token 一个 token 地处理序列：走到第 50 个词时，第 1 个词的信息已经被 50 次压缩挤过，长程依赖被压碎在一个固定尺寸的隐状态里——这是 LSTM 门控也解决不了的瓶颈（[第01课](<01：为什么是Transformer——RNN的三个瓶颈.md>)的三个瓶颈之二）。
 
 2014 年 Bahdanau 注意力论文给出修法：让解码器回头看编码器的每个位置，自己决定当前步该关注谁。但它仍是装在 RNN 上的补丁。2017 年《Attention Is All You Need》问得更狠：如果注意力是**唯一**的机制呢？不要循环、不要卷积，只有注意力。自注意力让序列中每个位置在**一次并行步骤**里关注所有其他位置——这正是 Transformer 快、可缩放、统治一切的原因。本课就用 NumPy 把它写出来。
 
+原课学习目标（Learning Objectives）的翻译：
+
+- 仅使用 NumPy 从零实现缩放点积自注意力（scaled dot-product self-attention），包括查询/键/值投影与 softmax 加权求和。
+- 构建多头注意力（multi-head attention）层：拆分多头、并行计算注意力并拼接结果。
+- 追踪注意力矩阵如何捕获 token 之间的关系，并解释为何除以 $\sqrt{d_k}$ 能防止 softmax 饱和。
+- 应用因果掩码（causal masking），将双向注意力转换为自回归（autoregressive，解码器风格）注意力（补充：自回归指生成时每次只看已生成的前文、逐词预测下一个词）。
+
 ## 二、核心概念与推导
 
 ### 2.1 数据库查找类比：Q、K、V 的分工
+
+原文导语：把注意力想象成一次软数据库查找（soft database lookup）：
 
 ~~~text
 传统数据库：
@@ -124,9 +143,46 @@ RNN 一个 token 一个 token 地处理序列：走到第 50 个词时，第 1 �
   查询: “法国的首都”  →  与所有键比相似度  →  所有值的加权混合
 ~~~
 
+原文：每个 token 会生成三个向量：
+
+- **Query（Q，查询）**：“我在找什么？”
+- **Key（K，键）**：“我包含什么？”
+- **Value（V，值）**：“如果被选中，我提供什么信息？”
+
+原文：一个查询与所有键之间的点积产生注意力分数（attention scores）。高分意味着“这个键匹配我的查询”。这些分数用来给各个值加权，最终输出是所有值的加权和。
+
+（补充，既有概括保留）：
+
 每个 token 生成三个向量：**Query（Q）**：我在找什么？**Key（K）**：我包含什么？**Value（V）**：被选中时我提供什么信息？Q 与所有 K 的点积产生注意力分数，分数高表示“这个键和我的查询对口”，分数加权混合 V 得到输出。
 
 ### 2.2 Q、K、V 的计算：三次矩阵乘法
+
+原文导语：每个 token 嵌入都会通过三个可学习的权重矩阵进行投影：
+
+$$\begin{aligned}
+X &= [x_1, x_2, x_3, \dots, x_n] && \text{形状：}(n, d)\text{（输入嵌入：}n\text{ 个 token，每个 }d\text{ 维）} \\
+W_q &: (d, d_k),\quad W_k : (d, d_k),\quad W_v : (d, d_v) && \text{三个可学习权重矩阵} \\
+Q &= X W_q && \text{形状：}(n, d_k)\text{（每个词的查询）} \\
+K &= X W_k && \text{形状：}(n, d_k)\text{（每个词的键）} \\
+V &= X W_v && \text{形状：}(n, d_v)\text{（每个词的值）}
+\end{aligned}$$
+
+公式解读：输入矩阵 $X$ 的每一行是一个词的 $d$ 维嵌入；用三个独立的可学习矩阵 $W_q, W_k, W_v$ 分别右乘 $X$，就能一次并行地把整句 $n$ 个词各自投影到查询空间（$d_k$ 维）、键空间（$d_k$ 维）和值空间（$d_v$ 维）。$W_q$ 与 $W_k$ 必须输出相同维度 $d_k$（后面要做点积），而 $W_v$ 的输出维度 $d_v$ 可以独立选择——它决定了后续加权求和出的上下文向量宽度。
+
+原文：从单个 token 的视角来看，直观过程如下（对应原文 ASCII 示意图翻译）：
+
+~~~text
+             Wq
+  x_i ------[*]------> q_i    “我在找什么？”
+       |
+       |     Wk
+       +----[*]------> k_i    “我包含什么？”
+       |
+       |     Wv
+       +----[*]------> v_i    “我能提供什么？”
+~~~
+
+（补充，既有内容保留）：
 
 设输入嵌入 $X$ 形状为 $(n, d)$（n 个 token、每个 d 维），三个可学习矩阵：
 
@@ -142,6 +198,12 @@ V = X @ Wv  → (n, dv)   每个词的值
 
 ### 2.3 注意力矩阵：n×n 的“谁看谁”
 
+原文导语：一旦为所有 token 算出了 Q、K、V，注意力分数就构成一个矩阵：
+
+$$\text{Scores} = Q K^\top \quad \text{形状：}(n, n)$$
+
+公式解读：$Q$ 是 $(n, d_k)$、$K^\top$ 是 $(d_k, n)$，两者相乘得到 $(n, n)$ 的方阵。矩阵第 $i$ 行第 $j$ 列的元素正是 $q_i \cdot k_j$——第 $i$ 个词的查询与第 $j$ 个词的键的点积，衡量“词 $i$ 应该多关注词 $j$”。一次矩阵乘法就同时算完了全序列所有 $n^2$ 对词的匹配度，这正是自注意力能并行替代 RNN 逐步传递的关键。
+
 分数矩阵 $\text{Scores} = QK^\top$，形状 $(n, n)$：第 $(i,j)$ 格是“词 i 的查询 × 词 j 的键”。原课给了一个 5 词句子的示意分数矩阵（原课示例数字）：
 
 ~~~text
@@ -155,27 +217,97 @@ V = X @ Wv  → (n, dv)   每个词的值
         +-----+-----+-----+-----+-----+
 ~~~
 
+原文图注：每一行代表一个 token 对整个序列的注意力分布。
+
+原文：每次观察一个查询扫过所有键：每一行给序列里的每个 token 打分，softmax 把分数变成权重，上下文向量（context vector）则是各个值的加权混合。原文此处配有 `attention-matrix` 插图，演示逐个查询扫过所有键、经 softmax 化为权重并混合出上下文向量的过程（本笔记未收录原图）。
+
+（补充，既有内容保留）：
+
 每一行是一个词对全序列的打分。原课接着演示 q1 行 softmax 后约为 `[0.52, 0.09, 0.07, 0.14, 0.08]`（原课参考）。（核对：按 softmax 定义实算这一行约为 `[0.58, 0.10, 0.08, 0.16, 0.09]`——$e^{2.1}\approx 8.17$ 占总和 $14.07$ 的 0.58；原课页面标 0.52 与实算有出入，排序与量级一致，以实算为准。）
 
 ### 2.4 为什么要缩放：$\sqrt{d_k}$ 拯救梯度
 
-点积随维度增长：$d_k=64$ 时点积可达几十，把 softmax 推进梯度消失区。修法：
+原文导语：点积会随着维度 $d_k$ 的增大而变大。如果 $d_k = 64$，点积可能达到几十的量级，把 softmax 推入梯度消失（gradients vanish）的区域。解决办法：除以 $\sqrt{d_k}$。
 
 $$\text{Scaled scores} = \frac{QK^\top}{\sqrt{d_k}}$$
+
+公式解读：分子 $QK^\top$ 是 $d_k$ 维向量点积组成的原始分数矩阵；若 $q$ 与 $k$ 的各分量均值为 0、方差为 1 且相互独立，点积的方差就是 $d_k$、标准差为 $\sqrt{d_k}$。除以分母 $\sqrt{d_k}$ 恰好把点积方差重新拉回 1，避免随着维度升高分数幅值失控、导致 softmax 输出趋近独热（one-hot）而梯度归零。
+
+原文：这样做可以把数值保持在 softmax 能产生有用梯度的区间内。
+
+（补充，既有内容保留）：
+
+点积随维度增长：$d_k=64$ 时点积可达几十，把 softmax 推进梯度消失区。修法：
 
 直觉版解释（补充）：维度每翻一倍，点积的典型幅度大约也翻一倍（每维贡献独立小量，方差相加）；除以 $\sqrt{d_k}$ 恰好把方差拉回不随维度变的水平——0.3 的例子里 $d_k=2$，除以 $\sqrt{2}\approx 1.414$ 把 2 变回 1.41。
 
 ### 2.5 softmax：分数变权重
 
+原文导语：softmax 沿每一行将原始分数转换为概率分布：
+
+~~~text
+q1 的原始分数：  [2.1, 0.3, 0.1, 0.8, 0.2]
+                            |
+                         softmax
+                            |
+注意力权重：     [0.52, 0.09, 0.07, 0.14, 0.08]   （总和约 1.0；原课参考，实算见 2.3 核对）
+~~~
+
+原文：现在每个 token 都有了一组权重，说明它应当对其他每个 token 投入多少注意力。
+
+（补充，既有内容保留）：
+
 softmax 把一行原始分数变成一行概率：先取指数（放大差距、保证非负），再除以该行指数和（归一）。数值稳定技巧：先减去该行最大值再取指数（$e^{x-\max}$ 与 $e^x$ 归一化结果相同，但避免 $e^{1000}$ 溢出）。
 
 ### 2.6 加权求和：输出即混合
+
+原文导语：每个 token 的最终输出是所有值向量的加权和：
+
+$$\begin{aligned}
+\text{output}_i &= \sum_{j} \text{attention\_weight}[i][j] \cdot v_j \\
+\text{对 token 1：}\quad \text{output}_1 &= 0.52\,v_1 + 0.09\,v_2 + 0.07\,v_3 + 0.14\,v_4 + 0.08\,v_5
+\end{aligned}$$
+
+公式解读：$\text{attention\_weight}[i][j]$ 是第 $i$ 个词分给第 $j$ 个词的概率权重（整行非负且和为 1），$v_j$ 是第 $j$ 个词的值向量。对所有 $j$ 求和相当于按“对口程度”把全句各个词携带的内容混合成一个 $d_v$ 维的新向量——权重越大的词在输出里占比越重，而矩阵乘法 `weights @ V` 可以一次性把所有 $n$ 个词的加权和并行算完。
+
+（补充，既有内容保留）：
 
 每个词的最终输出是所有 value 的加权和：$output_i = \sum_j a_{ij} v_j$。原课示例：token 1 的输出 $= 0.52\,v_1 + 0.09\,v_2 + 0.07\,v_3 + 0.14\,v_4 + 0.08\,v_5$（原课示例权重）。
 
 ### 2.7 完整公式与流水线
 
+原文 Full Pipeline 流程图（对应原文 mermaid 图翻译重画）：
+
+```mermaid
+flowchart LR
+  X["X（输入）"] --> Q["Q ＝ X · Wq"]
+  X --> K["K ＝ X · Wk"]
+  X --> V["V ＝ X · Wv"]
+  Q --> S["Q · Kᵀ / √dk"]
+  K --> S
+  S --> SM["softmax"]
+  SM --> WS["加权求和"]
+  V --> WS
+  WS --> O["输出"]
+  classDef inFill fill:#fef7e0,stroke:#f9ab00,stroke-width:2px
+  classDef procFill fill:#e8f0fe,stroke:#4285f4,stroke-width:2px
+  classDef outFill fill:#e6f4ea,stroke:#34a853,stroke-width:2px
+  class X inFill
+  class Q,K,V,S,SM,WS procFill
+  class O outFill
+```
+
+（对应原文 mermaid 图翻译重画：黄色＝输入，蓝色＝投影与注意力计算主过程，绿色＝输出。）读图两句：输入 $X$ 同时分出三条支路——上面两路 $Q$、$K$ 汇合做缩放点积与 softmax，负责算出“谁看谁”的权重；最下面一路 $V$ 绕过打分直通加权求和节点，与权重汇合后生成最终输出。
+
+原文导语：用一行公式写出完整计算：
+
 $$\text{Attention}(Q, K, V) = \mathop{\mathrm{softmax}}\left(\frac{QK^\top}{\sqrt{d_k}}\right)V$$
+
+公式解读：这行经典公式把 2.3～2.6 浓缩在一起——括号内 $QK^\top / \sqrt{d_k}$ 是缩放后的 $(n, n)$ 打分矩阵，外层 $\mathrm{softmax}$ 逐行归一化成 $(n, n)$ 注意力权重，最后右乘 $(n, d_v)$ 的 $V$ 完成全序列加权求和，输出形状为 $(n, d_v)$。整条链路只由矩阵乘法与逐行 softmax 组成，天然高度并行。
+
+原文此处配有 `softmax-attention-scaling` 插图，演示缩放因子 $\sqrt{d_k}$ 如何影响 softmax 分布的尖锐程度（本笔记未收录原图）。
+
+（补充，既有内容保留）：
 
 流水线（原课流程图文字版）：$X$ 分三路投影成 Q、K、V → Q、K 打分并除以 $\sqrt{d_k}$ → softmax → 与 V 加权求和 → 输出。0.3 节的迷你例就是这条流水线在 2×2 数字上的完整运行。
 
@@ -196,6 +328,8 @@ python -m pip install numpy torch
 ## 四、Build It：原课分步代码与中文讲解
 
 ### 4.1 第 1 步：从零写 softmax
+
+原文：softmax 将原始对数几率（logits）转换为概率；减去最大值以保持数值稳定。（补充：logits 指送入 softmax 之前、尚未归一化的原始打分，范围可正可负。）
 
 减最大值是数值稳定的关键——本课几乎所有数值坑都从这里防起。
 
@@ -218,6 +352,8 @@ print(f"sum:     {softmax(logits).sum():.4f}")
 
 ### 4.2 第 2 步：缩放点积注意力
 
+原文：核心函数。接收 Q、K、V 矩阵，返回注意力输出以及权重矩阵。
+
 全课核心函数，四行对回 0.3 的四步。
 
 ~~~python
@@ -233,6 +369,8 @@ def scaled_dot_product_attention(Q, K, V):
 （核对/补充：`K.T` 只对二维输入正确——`.T` 会反转**所有**维度，若 Q/K 是三维张量（多头场景，见[第03课](<03：多头注意力——并行的视角子空间.md>)）应改用 `K.transpose(0, 2, 1)`。本课全部按二维使用，代码无误。）
 
 ### 4.3 第 3 步：带可学习投影的 SelfAttention 类
+
+原文：完整的自注意力模块，包含以类 Xavier 缩放（Xavier-like scaling）初始化的 Wq、Wk、Wv 权重矩阵。
 
 三个权重矩阵用 Xavier 式缩放初始化（标准差随输入输出维度缩小的初始化，让信号方差在前向后向都大致稳定）。
 
@@ -259,6 +397,8 @@ class SelfAttention:
 （核对：本类没有输出投影矩阵 $W_o$——原版 Transformer 在注意力后还有一次线性变换；原课此处省略，第 03 课的多头实现会把它补上。这是简化不是错误。）
 
 ### 4.4 第 4 步：在句子上运行
+
+原文：为一个句子构造模拟嵌入，观察注意力权重。
 
 6 词句子，随机嵌入，观察权重矩阵形状与数值。
 
@@ -293,6 +433,8 @@ for i, token in enumerate(sentence):
 （核对/边界：嵌入是随机数、投影是随机初始化，所以打印出的权重**没有语言意义**——这只是形状与流程演示。真实语义要训练之后才出现。）
 
 ### 4.5 第 5 步：ASCII 热图可视化
+
+原文：把注意力权重映射为字符，快速得到可视化视图。
 
 把权重映射成字符深浅，快速目测“谁在看谁”。
 
@@ -380,6 +522,10 @@ print(f"\nAttn weights (averaged over heads):")
 print(attn_weights[0].detach().numpy().round(3))
 ~~~
 
+原文结尾段：关键区别在于：多头注意力并行运行多个注意力函数，每个头都有自己维度为 $d_k = d_{\text{model}} / n_{\text{heads}}$ 的 Q、K、V 投影，然后把结果拼接起来。这让模型能够同时关注不同类型的关系。
+
+（补充，既有内容保留）：
+
 关键区别（原课）：多头注意力并行跑多套注意力函数，每套有自己的 Q/K/V 投影、维度 $d_k = d_{\text{model}}/n_{\text{heads}}$，最后拼接结果——让模型同时关注不同类型的关系。这是[第03课](<03：多头注意力——并行的视角子空间.md>)的主题。另注意 PyTorch 返回的权重默认是**各头平均**后的，与手写版“每头一个矩阵”不同。
 
 ## 七、失败模式、原文边界与工程注意
@@ -395,6 +541,8 @@ print(attn_weights[0].detach().numpy().round(3))
 
 ## 八、Ship It：本课可复用的中文检查模板
 
+原文 Ship It 一节说明：本课产出 `outputs/prompt-attention-explainer.md`——一个“通过数据库查找类比来解释注意力”的提示词文档。
+
 原课 Ship It 产出 `outputs/prompt-attention-explainer.md`：一个“用数据库查找类比解释注意力”的提示词文档。以下是本课的中文学习版自查模板（直接保存在本篇，不另建输出文件）：
 
 ~~~markdown
@@ -403,11 +551,33 @@ print(attn_weights[0].detach().numpy().round(3))
 
 ## 九、Exercises：保留原课练习与验收方法
 
+原文 Exercises 完整题面逐题翻译（原文未标注难度）：
+
+1. （自评难度：Easy-Medium）修改 `scaled_dot_product_attention`，使其接受一个可选的掩码矩阵（mask matrix），在 softmax 之前将特定位置设为负无穷（这就是因果／解码器掩码的工作原理）。
+2. （自评难度：Medium-Hard）从零实现多头注意力：把 Q、K、V 拆成 `n_heads` 份，对每一份分别运行注意力，拼接后再通过最终权重矩阵 $W_o$ 投影。
+3. （自评难度：Easy）取两个长度相同的不同句子，送入同一个 `SelfAttention` 实例，比较它们的注意力模式。什么变了？什么没变？
+
+（补充，既有练习整理与验收标准保留）：
+
 1. 原课练习 1：给 `scaled_dot_product_attention` 加可选 mask 参数，把部分位置在 softmax 前设为负无穷（因果/解码器掩码的原理）。验收标准：用第五节的补充掩码例做断言（遮住未来位置后，该行权重集中在可见位置且行和为 1）；再对 4 词序列验证下三角掩码的形状正确。
 2. 原课练习 2：从零实现多头注意力——把 Q、K、V 拆成 `n_heads` 份，各跑注意力，拼接后过输出矩阵 $W_o$。验收标准：与单头版在 $n_{\text{heads}}{=}1$ 时数值一致；输出形状恢复 (n, d_model)。完整讲解见[第03课](<03：多头注意力——并行的视角子空间.md>)。
 3. 原课练习 3：取两个等长句子，过同一个 `SelfAttention` 实例，比较注意力模式：什么变了、什么没变？验收标准：能指出“变的”是内容驱动的分数与权重，“不变的”是投影矩阵与机制本身；能解释为什么权重矩阵的行和恒为 1。
 
 ## 十、术语与完成标准
+
+原课 Key Terms 表（7 个术语）的完整中译：
+
+| 术语 | 人们怎么说 | 实际含义 |
+|---|---|---|
+| 查询（Query，Q） | “问题向量” | 输入的可学习投影，表示当前 token 正在寻找什么信息 |
+| 键（Key，K） | “标签向量” | 可学习投影，表示当前 token 包含什么信息，用于与查询匹配 |
+| 值（Value，V） | “内容向量” | 可学习投影，携带实际信息，依据注意力分数被聚合 |
+| 缩放点积注意力（Scaled dot-product attention） | “注意力公式” | $\mathrm{softmax}(QK^\top / \sqrt{d_k}) V$——缩放用于防止高维下 softmax 饱和 |
+| 自注意力（Self-attention） | “词看自己也看别人” | Q、K、V 全部来自同一序列的注意力，让每个位置都能关注其他所有位置 |
+| 注意力权重（Attention weights） | “关注多少” | 位置上的概率分布，由缩放点积经过 softmax 生成 |
+| 多头注意力（Multi-head attention） | “并行注意力” | 用多套不同投影并行运行多个注意力函数，再拼接结果以获得更丰富的表示 |
+
+（补充，既有术语摘要保留）：
 
 查询/键/值：同一个嵌入经三个可学习矩阵投影出的“我要找什么/我像什么/我提供什么”；缩放点积注意力：$\mathrm{softmax}(QK^\top/\sqrt{d_k})V$，缩放防止 softmax 饱和；自注意力：Q、K、V 同源的注意力，每个位置可看全序列；注意力权重：softmax 后的行概率分布；上下文向量：value 的加权和；因果掩码：softmax 前把未来位置设为 $-\infty$；softmax 稳定技巧：先减行最大值。
 
@@ -431,6 +601,14 @@ print(attn_weights[0].detach().numpy().round(3))
 - 第五节两段补充断言代码已在本机实际执行通过（属 2×2 玩具断言，不构成训练或性能实验）；第四、六节原课演示代码未在本机运行，其输出未预设。
 - 正文 8 个 python 代码块全部通过 `ast.parse` 静态语法检查。
 - 未做：训练任何模型、与 PyTorch 实现的数值比对。
+
+2026-12-27 重写记录：按「原文完整翻译＋公式解读＋相关概念补充，只多不少」的新标准重写本篇。补齐为逐句翻译的原文内容：篇首一句话导语与元信息（来源行末尾追加，并核对仓库 `code/` 除 `self_attention.py` 外另含 `main.jl`、`main.rs`）、一节 The Problem 三段全文与 4 条 Learning Objectives（含自回归概念补充）、2.1 数据库查找类比全文与三向量要点、2.2 Q/K/V 投影说明与单 token 投影 ASCII 示意图、2.3 注意力矩阵导语／图注／扫描段及 `attention-matrix` 插图提及、2.4 缩放导语与有效梯度收尾句、2.5 softmax 导语／示意块与权重收尾句、2.6 加权求和导语与 token 1 展开式、2.7 Full Pipeline 原文 mermaid 流程图重画与 `softmax-attention-scaling` 插图提及、四节 Build It 第 1～5 步各步原文说明（4.1 补 logits 白话说明）、六节 Use It 结尾段、八节 Ship It 产出说明、九节 Exercises 完整题面逐题翻译（标自评难度）、十节 7 个术语的 3 列 Key Terms 完整中译表、十一节 3 条 Further Reading 完整中译。图与示意：译入 1 张原文 mermaid 流程图（2.7，按三色 classDef 与带引号标签规范重画并附读图说明），文字提及 2 处 `figure` 插图（`attention-matrix`、`softmax-attention-scaling`），补入 2 处原文 ASCII 示意块（2.2 单 token 投影、2.5 softmax 转换；既有 2.1、2.2、2.3 的三个中文 ASCII 块原样保留）。公式转写与解读：2.2 投影组、2.3 打分矩阵、2.4 缩放分数、2.6 加权求和与示例、2.7 完整注意力公式，共 5 处均附独立“公式解读：”。勘误与核对：1 处，补充核对仓库 `code/` 存在 `main.jl`、`main.rs` 多语言实现（原文元信息仅列 Python）；本篇既有练习原本无虚构难度标签、无 Key Terms 计数错误。小节结构：2.1～2.8 顺序与原文一致，未重排，全部交叉引用核对有效。代码块：既有 14 个围栏块（含 8 个 python、4 个 text［含许可块］、1 个 bash、1 个 markdown）全部逐字零改动；新增 3 个围栏块（1 个 mermaid、2 个 text 示意块），合计 17 个；既有补充内容零删减。本次未运行代码，历史验证记录（2026-11-06）原样保留。
+
+原文 Further Reading 部分的中译：
+
+- [Attention Is All You Need (Vaswani et al., 2017)](https://arxiv.org/abs/1706.03762)——Transformer 的原始论文。
+- [The Illustrated Transformer (Jay Alammar)](https://jalammar.github.io/illustrated-transformer/)——完整架构最直观的可视化导览。
+- [The Annotated Transformer (Harvard NLP)](https://nlp.seas.harvard.edu/annotated-transformer/)——逐行附解释的 PyTorch 实现。
 
 原项目按 [MIT License](https://github.com/rohitg00/ai-engineering-from-scratch/blob/main/LICENSE) 发布；作者 Rohit Ghumare。新增的中文解释、注释及纠错为学习整理。保留许可声明：
 
