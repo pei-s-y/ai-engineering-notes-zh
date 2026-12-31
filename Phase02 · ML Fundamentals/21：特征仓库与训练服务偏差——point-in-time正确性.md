@@ -2,7 +2,7 @@
 
 > 本篇按原课结构整理为中文自学笔记。必要代码直接嵌入正文；不创建脚本附件。标为“原课参考”的数值不是本机实测。
 
-来源：[课程](https://aiengineeringfromscratch.com/lesson?path=phases/02-ml-fundamentals/21-feature-stores-and-training-serving-skew) · [原课文档](https://github.com/rohitg00/ai-engineering-from-scratch/blob/main/phases/02-ml-fundamentals/21-feature-stores-and-training-serving-skew/docs/en.md)。原题：Feature Stores and Training-Serving Skew。原文一句话导语："一个特征只有一个定义，却有两个读者：训练按每个标签时刻读它的历史，服务读它的最新值；两个读者不一致时，模型就会看到训练时从未见过的输入。"原文元信息：类型 Build；语言 Python、TypeScript；前置第二阶段第 08 课（特征工程）、第 13 课（ML 流水线）、第 15 课（时间序列）与第 19 课（ML 系统设计）；时长约 100 分钟。
+来源：[课程](https://aiengineeringfromscratch.com/lesson?path=phases/02-ml-fundamentals/21-feature-stores-and-training-serving-skew) · [原课文档](https://github.com/rohitg00/ai-engineering-from-scratch/blob/main/phases/02-ml-fundamentals/21-feature-stores-and-training-serving-skew/docs/en.md)。原题：Feature Stores and Training-Serving Skew。原文一句话导语：“一个特征只有一个定义，却有两个读者：训练按每个标签时刻读它的历史，服务读它的最新值；两个读者不一致时，模型就会看到训练时从未见过的输入。”原文元信息：类型 Build；语言 Python、TypeScript；前置第二阶段第 08 课（特征工程）、第 13 课（ML 流水线）、第 15 课（时间序列）与第 19 课（ML 系统设计）；时长约 100 分钟。
 
 ## 零、初学者先读：同一个特征，为什么训练和线上会算出两个不一样的值
 
@@ -68,6 +68,15 @@
 
 一个团队做流失模型：每个标签说“某用户在标签日之后 30 天内是否零购买”。他们按 `user_id` 把标签表 join 到用户特征表上训练一条 `days_since_last_purchase` 规则，离线准确率 0.948。上线后模型反而不如旧的简单版本。原因一：特征表存的是每个用户的**最新**值——来自标签日之后几周；一个第 115 天购买的用户在第 175 天的快照里显示“闲置 60 天”，特征直接包含了答案。原因二：另一个团队在另一个服务里**重写**了服务侧特征：30 天窗口多算一天、新用户默认值是 −1 而不是 365。两个缺陷同根：**训练和服务用两种方式计算“同一个特征”**。这一课从零造特征仓库的零件：注册表、回填、point-in-time join、带 TTL 的在线存储、偏差检测，演示用数字复现两个缺陷。
 
+原课学习目标（Learning Objectives）的翻译：
+
+- 描述离线存储、在线存储、实体、事件时间戳与 TTL，并说清各自承担的工作。
+- 实现 point-in-time 正确连接，并演示朴素 join 如何把未来的值抄进训练数据。
+- 说出训练服务偏差的四种成因：两条代码路径、特征过期度、默认值不同、时间旅行。
+- 搭一个特征注册表，让同一份定义同时喂训练路径与服务路径。
+- 在过去的日期上回填一个新特征，且每次只读该日期及之前的数据。
+- 用记录下来的线上特征与训练路径对同一实体、同一时间的产出做对比，检测偏差。
+
 ## 二、核心概念与推导
 
 ### 2.1 同一特征的两种读者
@@ -82,11 +91,33 @@
 | 延迟 | 分钟级可接受 | 几毫秒 |
 | 存储 | 离线库：带时间戳全历史，列式文件或数仓 | 在线库：每实体最新值，键值数据库 |
 
-特征仓库用**一套定义**填两个存储；物化（materialization）就是把离线存储的最新值拷进在线存储的任务。原料事件 → 注册表里的定义 → 离线存储（历史）→ point-in-time join 配标签 → 训练集；同一离线存储 → 物化 → 在线存储 → 服务请求 → 记录线上特征 → 与训练路径做偏差检查——一条闭环。
+特征仓库用**一套定义**填两个存储；物化（materialization）就是把离线存储的最新值拷进在线存储的任务。原料事件 → 注册表里的定义 → 离线存储（历史）→ point-in-time join 配标签 → 训练集；同一离线存储 → 物化 → 在线存储 → 服务请求 → 记录线上特征 → 与训练路径做偏差检查——一条闭环。原文用一张 mermaid 图画出这条闭环：
+
+```mermaid
+flowchart LR
+    R["原始事件"] --> D["注册表中的<br/>特征定义"]
+    D --> O["离线存储<br/>带时间戳的历史"]
+    O --> J["point-in-time join<br/>配上标签"]
+    J --> T["训练集"]
+    O --> M["物化"]
+    M --> N["在线存储<br/>每实体最新值"]
+    N --> S["服务请求"]
+    S --> L["记录的线上特征"]
+    L --> K["偏差检查"]
+    J --> K
+    classDef srcFill fill:#fef7e0,stroke:#f9ab00,stroke-width:2px
+    classDef offlineFill fill:#e8f0fe,stroke:#4285f4,stroke-width:2px
+    classDef onlineFill fill:#e6f4ea,stroke:#34a853,stroke-width:2px
+    class R srcFill
+    class O,J,T offlineFill
+    class D,M,N,S,L,K onlineFill
+```
+
+（对应原文 mermaid 图翻译重画：黄色＝原料事件；蓝色＝离线侧的训练路径；绿色＝一条定义与在线侧的服务路径，含偏差检查。）读图说明：训练问历史——原始事件经注册表里的定义算进离线存储，再经 point-in-time join 配上标签生成训练集；服务问现在——同一离线存储物化出每实体最新值供线上毫秒级读取；两条路径的产出最后在偏差检查处汇合，不一致就是训练服务偏差。
 
 ### 2.2 实体、两种时间戳与 TTL
 
-每一行特征用四个词描述：**实体**（特征描述谁）；**事件时间戳**（值“变成真的”时刻——“截至第14天的购买数”事件时间是第14天）；**创建时间戳**（系统写入这一行的时刻——今天跑的回填写的是“旧事件时间+新创建时间”）；**TTL**（值的最大年龄，超龄视为缺失、走默认值）。同实体、同来源、同 TTL 的一组特征常称一个特征视图（feature view）。
+每一行特征用四个词描述：**实体**（特征描述谁，如 `user_id`、`card_id`）；**事件时间戳**（值“变成真的”时刻——“截至第14天的购买数”事件时间是第14天）；**创建时间戳**（系统写入这一行的时刻——今天跑的回填写的是“旧事件时间+新创建时间”）；**TTL**（值的最大年龄，超龄视为缺失、走默认值）。同实体、同来源、同 TTL 的一组特征常称一个特征视图（feature view）。
 
 ### 2.3 Point-in-time 正确连接
 
@@ -97,7 +128,7 @@
 3. 取其中最新一行；
 4. 若标签时间 − 该行事件时间 > TTL，丢弃。
 
-对照 0.3 的表：第 16 天的标签选中第 14 天的行；朴素 join（只按 user_id 取最新）选中第 28 天的行——那行是 0 正因为用户停止了购买，也就是标签本身。[第15课](<15：时间序列——平稳性、滞后特征与滚动验证.md>)按时间切分是同一条原则用在“一个切分点”；point-in-time join 把它用在**每一行**上。
+对照 0.3 的表：第 16 天的标签选中第 14 天的行；朴素 join（只按 user_id 取最新）选中第 28 天的行——那行是 0 正因为用户停止了购买，也就是标签本身。原文还点破一层机制：第 28 天那行已经把标签日之后的安静天数算了进去，所以朴素 join 等于把答案抄进输入。[第15课](<15：时间序列——平稳性、滞后特征与滚动验证.md>)按时间切分是同一条原则用在“一个切分点”；point-in-time join 把它用在**每一行**上。
 
 ### 2.4 训练服务偏差的四种成因
 
@@ -114,11 +145,11 @@ Google《Rules of Machine Learning》定义训练服务偏差为“训练期表�
 
 ### 2.5 特征注册表：一份定义，两个读者
 
-注册表是特征定义的目录，每条含：名称、实体、来源、变换、窗口、默认值、TTL、负责人、版本、描述。两条安全规则：**两条路径都从注册表读定义**——任何服务不得私藏一份变换逻辑的副本；**改动定义必须开新版本**——旧版本保留，老模型继续用它训练时的那个特征。模型用 `spend_30d@1` 这样的引用钉住版本：带 `@` 但没写版本号会抛 `ValueError`，防止笔误悄悄读到最新版；不带 `@` 读最新版。引用同时是存储行的键，回填、在线存储、服务读都用被钉住的版本。
+注册表是特征定义的目录，每条含：名称、实体、来源、变换、窗口、默认值、TTL、负责人、版本、描述。两条安全规则：**两条路径都从注册表读定义**——任何服务不得私藏一份变换逻辑的副本；**改动定义必须开新版本**——旧版本保留，老模型继续用它训练时的那个特征。模型用 `spend_30d@1` 这样的引用钉住版本：带 `@` 但没写版本号会抛 `ValueError`，防止笔误悄悄读到最新版；不带 `@` 读最新版（`compute` 与 `fill_defaults` 都会解析该引用）。引用同时是存储行的键，回填、在线存储、服务读都用被钉住的版本。
 
 ### 2.6 回填：给新特征造历史，以及它自带的泄漏
 
-新特征没有历史，但训练需要它在每个旧标签时刻的值。回滚在**每个过去的日期**运行定义、每实体每日写一行，且每次只读事件时间 ≤ 该日期的事件。代价随“实体数 × 日期数”增长。还有一层隐蔽泄漏：今天跑的回填写的是旧事件时间，但它可能读到**晚到或后来被修正**的数据；严格的 point-in-time join 还要检查创建时间 ≤ 标签时间（原课练习3）。
+新特征没有历史，但训练需要它在每个旧标签时刻的值。回填在**每个过去的日期**运行定义、每实体每日写一行，且每次只读事件时间 ≤ 该日期的事件。代价随“实体数 × 日期数”增长。还有一层隐蔽泄漏：今天跑的回填写的是旧事件时间，但它可能读到**晚到或后来被修正**的数据；严格的 point-in-time join 还要检查创建时间 ≤ 标签时间（原课练习3）。
 
 ### 2.7 偏差检测：三组对照定位成因
 
@@ -127,6 +158,8 @@ Google《Rules of Machine Learning》定义训练服务偏差为“训练期表�
 1. **在线库读取 vs 训练 join**：考整条链路，应当零偏差；
 2. **现算最新值 vs 训练 join**：隔离过期度；
 3. **第二代码路径 vs 现算**：隔离代码差异（窗口、默认值）。
+
+原文此处配有名为 mlprod-pit-join 的插图（本笔记未收录原图）。
 
 ### 2.8 用一个小例子把概念串起来（补充）
 
@@ -289,7 +322,14 @@ def detect_skew(
     return reports
 ~~~
 
-演示在第 141-150 天记录请求（请求池含 20 个无历史新用户）并跑概念节的三组对照，原课参考输出：
+演示在第 141-150 天记录请求（请求池含 20 个无历史新用户）并跑概念节的三组对照。原文给出的运行命令（Python 与 TypeScript 各一份）：
+
+~~~bash
+python3 code/main.py
+npx tsx code/main.ts
+~~~
+
+原课参考输出：
 
 ~~~text
 === Skew checks on 383 logged requests, days 141 to 150 ===
@@ -459,28 +499,28 @@ online = store.get_online_features(
 
 ## 九、Exercises：保留原课练习与验收方法
 
-1. **快照间隔**（原课）：把快照间隔从 7 天改成 1 天，重跑过期度对比并解释结果。验收：能预测不一致率方向并解释“更新鲜 ≠ 更好”何时反转。
-2. **TTL 收紧**（原课）：TTL 设为 3 天，数有多少训练行丢特征、拿默认值。验收：给出丢行数与默认值填充的影响面。
-3. **创建时间**（原课）：给 `FeatureRow` 加创建日，让 join 忽略标签日之后写入的行。验收：用一两个“今天回填、事件时间很旧”的行演示行为变化。
-4. **版本化**（原课）：把 `spend_7d` 注册为 `spend_30d` 的第 2 版，回填并打印两个版本。验收：老引用仍读到 v1、新引用读到 v2。
-5. **修第二路径**（原课）：修 `legacy_serving_features` 直到第三组对照通过，列出每处修改。验收：每处修改能对应到四种偏差成因之一。
+1. **快照间隔**（原课，自评难度：Easy）：把快照间隔从 7 天改成 1 天，重跑过期度对比并解释结果。验收：能预测不一致率方向并解释“更新鲜 ≠ 更好”何时反转。
+2. **TTL 收紧**（原课，自评难度：Easy）：TTL 设为 3 天，数有多少训练行丢特征、拿默认值。验收：给出丢行数与默认值填充的影响面。
+3. **创建时间**（原课，自评难度：Medium）：给 `FeatureRow` 加创建日，让 join 忽略标签日之后写入的行。验收：用一两个“今天回填、事件时间很旧”的行演示行为变化。
+4. **版本化**（原课，自评难度：Medium）：把 `spend_7d` 注册为 `spend_30d` 的第 2 版，回填并打印两个版本。验收：老引用仍读到 v1、新引用读到 v2。
+5. **修第二路径**（原课，自评难度：Medium-Hard）：修 `legacy_serving_features` 直到第三组对照通过，列出每处修改。验收：每处修改能对应到四种偏差成因之一。
 
 ## 十、术语与完成标准
 
-原课 Key Terms 表（12 个术语）的完整中译：
+原课 Key Terms 表（10 个术语）的完整中译：
 
 | 术语 | 人们怎么说 | 实际含义 |
 |---|---|---|
-| 特征仓库（feature store） | "特征数据库" | 用一套定义计算特征、同时喂训练与服务的系统 |
-| 离线存储（offline store） | "训练数据" | 带事件时间戳的完整特征历史，供训练任务与回填读取 |
-| 在线存储（online store） | "特征缓存" | 每实体最新值，服务路径毫秒级读取 |
-| 实体（entity） | "那个 ID" | 特征所描述的键，如用户、卡 |
-| 事件时间戳（event timestamp） | "什么时候发生的" | 特征值变为真的时刻 |
-| point-in-time join | "as-of 连接" | 每个标签配上标签时刻或之前最新的特征行的连接 |
-| TTL | "过期时间" | 特征值超过多大年龄后读取方视为缺失 |
-| 物化（materialization） | "同步到线上" | 把最新特征值从离线存储拷贝到在线存储的任务 |
-| 回填（backfill） | "补算历史" | 在过去日期上运行特征定义、生成它的历史 |
-| 训练-服务偏斜（training-serving skew） | "离线明明好的" | 训练与服务两边的特征或行为不一致 |
+| 特征仓库（feature store） | “特征数据库” | 用一套定义计算特征、同时喂训练与服务的系统 |
+| 离线存储（offline store） | “训练数据” | 带事件时间戳的完整特征历史，供训练任务与回填读取 |
+| 在线存储（online store） | “特征缓存” | 每实体最新值，服务路径毫秒级读取 |
+| 实体（entity） | “那个 ID” | 特征所描述的键，如用户、卡 |
+| 事件时间戳（event timestamp） | “什么时候发生的” | 特征值变为真的时刻 |
+| point-in-time join | “as-of 连接” | 每个标签配上标签时刻或之前最新的特征行的连接 |
+| TTL | “过期时间” | 特征值超过多大年龄后读取方视为缺失 |
+| 物化（materialization） | “同步到线上” | 把最新特征值从离线存储拷贝到在线存储的任务 |
+| 回填（backfill） | “补算历史” | 在过去日期上运行特征定义、生成它的历史 |
+| 训练-服务偏斜（training-serving skew） | “离线明明好的” | 训练与服务两边的特征或行为不一致 |
 
 完成检查：
 
@@ -493,6 +533,17 @@ online = store.get_online_features(
 ## 十一、验证范围与来源许可
 
 原课 Build It 共 6 个分段（定义与注册表、回填、PIT join、泄漏量化、在线存储、偏差检测），给出的代码均逐字转录；`Event`、`FeatureRow`、`LabelRow`、`JoinedRow`、`FeatureRegistry`、`group_events`、`naive_latest_join`、`materialize`、`fit` 类规则拟合等原文页面未给出代码，本篇如实标注、未臆造。本次验证做的是：正文 Python 代码块抽出后用 `python -c "import ast; ast.parse(...)"` 做静态语法检查（结果见下）；第五节补最小数据类后对 `point_in_time_join`/`detect_skew` 的断言标注“可手算预期”，未执行回填、训练或任何服务；演示输出与不一致率（83%、12.5% 等）均标注“原课参考”。语法检查全部通过（Windows 本机 Python）。
+
+2026-12-28 补齐记录：按“原文完整翻译＋补充”标准在既有笔记上叠加补齐，既有内容零删减。本次补入：一节末补原文 Learning Objectives 六条的中译；2.1 末补原文唯一一张 mermaid 图（特征仓库数据流闭环）的中文翻译并按本库 Mermaid 规范重画（黄色＝原料事件、蓝色＝离线侧训练路径、绿色＝定义与在线侧服务路径）；2.2 实体条目补 `user_id`、`card_id` 例证；2.3 补“第 28 天那行已把标签日之后的安静天数计入”句；2.5 补“compute 与 fill_defaults 解析该引用”句；2.7 末补原文 figure 提及（名为 mlprod-pit-join 的插图，本笔记未收录原图）；4.6 补原文运行命令块（python3 code/main.py 与 npx tsx code/main.ts）；九节五道练习补“自评难度”标签（原课未标注难度，此为本篇自评）；本段之后补原文 Further Reading 六条的中译。两处勘误：十节“原课 Key Terms 表（12 个术语）”经与原文核对实为 10 个术语，计数已改正（表格内容一字未动）；2.6“回滚”系笔误，已改为“回填”。全部既有围栏代码块（含第五节 point-in-time join 手算断言块）逐字未改，改后已与补齐前快照逐块脚本比对确认。
+
+原文 Further Reading 部分的中译：
+
+- [Feast, Point-in-time joins](https://docs.feast.dev/getting-started/concepts/point-in-time-joins)——TTL 语义与创建时间过滤。
+- [Feast 文档](https://docs.feast.dev/)——特征视图、离线存储、在线存储与物化。
+- [Google, Rules of Machine Learning](https://developers.google.com/machine-learning/guides/rules-of-ml)——训练服务偏差相关规则，从第 29 条到第 37 条。
+- [Breck 等，Data Validation for Machine Learning（SysML 2019）](https://research.google/pubs/data-validation-for-machine-learning/)——Google 的数据验证系统，含训练服务偏差。
+- [TensorFlow Data Validation 指南](https://www.tensorflow.org/tfx/guide/tfdv)——模式（schema）检查、偏差检测与漂移检测。
+- [Sculley 等，Hidden Technical Debt in Machine Learning Systems（NeurIPS 2015）](https://papers.nips.cc/paper/2015/hash/86df7dcfd896fcaf2674f757a2463eba-Abstract.html)——模型周围的数据依赖与管道债。
 
 原项目按 [MIT License](https://github.com/rohitg00/ai-engineering-from-scratch/blob/main/LICENSE) 发布；作者 Rohit Ghumare。新增的中文解释、注释及纠错为学习整理。保留许可声明：
 

@@ -155,7 +155,7 @@ flowchart LR
 
 原文开头（逐句翻译）：逻辑回归不能用 MSE。MSE 与 sigmoid 组合会造出一个带许多局部极小的非凸代价面。因此要改用二元交叉熵（binary cross-entropy，又称 log loss）：
 
-（原有概括，保留）MSE 配 sigmoid 会得到非凸损失面，容易卡在局部极小。
+MSE 配 sigmoid 会得到非凸损失面，容易卡在局部极小。
 
 为什么（补充，以下数字均经本机复核）：根源在 sigmoid 的导数 σ′(z)＝σ(1−σ)——它在 z 远离 0 的两端饱和趋 0，给 MSE 带来两层麻烦。
 
